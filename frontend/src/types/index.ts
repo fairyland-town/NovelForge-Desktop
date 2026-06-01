@@ -1,0 +1,208 @@
+/* ──────────────────────────────────────────────
+   TypeScript 接口 — 对应后端 shared/schemas.py
+   ────────────────────────────────────────────── */
+
+export interface WorldSetting {
+  id: string
+  name: string
+  novel_title: string
+  power_system: string[]
+  core_rules: string
+  historical_background: string
+  geography: string[]
+  technological_level: string | null
+  cultural_features: string[]
+  world_tone: string | null
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface Character {
+  id: string
+  world_id: string
+  name: string
+  age: number | null
+  gender: string | null
+  personality: string[]
+  occupation: string | null
+  abilities: string[]
+  background_story: string
+  appearance: string | null
+  motivation: string | null
+  faction: string | null
+  status: string
+  first_appearance_chapter: number | null
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface Act {
+  title: string
+  summary: string
+  order: number
+  planned_chapters: number | null
+}
+
+export interface ArcPhase {
+  phase_order: number
+  title: string
+  start_offset: number
+  end_offset: number
+  narrative_task: string
+  forbidden_rush: string
+}
+
+export interface StoryArc {
+  id: string
+  title: string
+  summary: string
+  order: number
+  volume_order: number
+  planned_chapters: number
+  start_chapter: number
+  end_chapter: number | null
+  status: 'planned' | 'active' | 'completed'
+  core_conflict: string
+  key_characters: string[]
+  resolution: string
+  phases: ArcPhase[]
+  is_last_arc?: boolean
+}
+
+export interface ArcSummary {
+  arc_id: string
+  arc_title: string
+  start_chapter: number
+  end_chapter: number
+  summary: string
+  key_events: string[]
+  character_arcs: string[]
+  foreshadowing_planted: string[]
+  foreshadowing_resolved: string[]
+}
+
+export interface Volume {
+  id: string
+  title: string
+  summary: string
+  order: number
+  estimated_chapters: number
+  division_criteria: string
+  arcs: StoryArc[]
+  status: 'planned' | 'active' | 'completed'
+}
+
+export interface PlotOutline {
+  id: string
+  world_id: string
+  main_characters: string[]
+  core_conflict: string
+  volumes: Volume[]
+  acts: Act[]
+  arcs: StoryArc[]
+  current_arc_index: number
+  theme: string | null
+  narrative_perspective: string | null
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+/* ── 时间线与记忆系统 ──────────────── */
+
+export interface TimelineEntry {
+  chapter_number: number
+  summary: string
+  state_changes: string
+}
+
+/** 卷级摘要 — 每 10-20 章合并一次 */
+export interface VolumeSummary {
+  volume_number: number
+  start_chapter: number
+  end_chapter: number
+  title: string
+  summary: string
+  key_events: string[]
+}
+
+/** 全书级摘要 — 核心主线 100-200 字 */
+export interface NovelSummary {
+  title: string
+  summary: string
+  genre: string
+  total_chapters: number
+}
+
+/* ── 章内细纲（路线 B） ────────────── */
+
+export interface ChapterOutlineItem {
+  order: number
+  title: string
+  description: string
+}
+
+export interface ChapterOutline {
+  chapter_number: number
+  title: string
+  items: ChapterOutlineItem[]
+}
+
+/* ── 章节 ──────────────────────────── */
+
+/** 章节元数据 — 不含正文 content，用于列表索引和 localStorage 轻量存储 */
+export interface ChapterMeta {
+  id: string
+  plot_id: string
+  act_order: number | null
+  arc_id: string | null
+  volume_order: number | null
+  chapter_number: number
+  title: string
+  word_count: number
+  summary: string | null
+  status: string
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+/** 完整章节（含正文） */
+export interface Chapter extends ChapterMeta {
+  content: string
+}
+
+/* ── 生成配置 ──────────────────────── */
+
+export interface GenerationConfig {
+  target_total_chapters: number | null
+  words_per_chapter: number
+  batch_size: number
+
+  /* ── 导演模式 ──────────── */
+  male_lead_name: string | null
+  female_lead_name: string | null
+  temp_injection: string | null
+}
+
+/* ── 风格分析 ─────────────────────── */
+
+export interface StyleAnalysis {
+  writing_style: string
+  pacing: string
+  characteristics: string
+}
+
+export interface StyleProfile {
+  genre: string
+  raw_text: string
+  analysis: StyleAnalysis
+  style_prompt: string
+  custom_style_input: string
+  reference_text: string
+  version: number
+  created_at: string
+  updated_at: string
+}

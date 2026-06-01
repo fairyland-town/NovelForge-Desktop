@@ -1,0 +1,2129 @@
+from __future__ import annotations
+
+"""提示词模板统一管理 — 所有 Prompt 必须在此定义，禁止硬编码散落各处。"""
+
+import math
+from types import SimpleNamespace
+from typing import Any
+
+from shared.schemas import (
+    ArcSummary,
+    ChapterOutline,
+    Character,
+    NovelSummary,
+    PlotOutline,
+    StoryArc,
+    StyleProfile,
+    TimelineEntry,
+    VolumeSummary,
+    WorldSetting,
+)
+from engine.token_budget import TokenBudget, estimate_tokens
+
+
+def _to_obj(data: Any) -> Any:
+    """将 dict 递归转为 SimpleNamespace，使属性访问（.status）与 dict 均可用。
+
+    解决前端传入 dict 但后端代码用属性访问的问题。
+    """
+    if isinstance(data, dict):
+        return SimpleNamespace(**{k: _to_obj(v) for k, v in data.items()})
+    if isinstance(data, list):
+        return [_to_obj(item) for item in data]
+    return data
+
+
+class PromptManager:
+    """集中管理所有 LLM 提示词模板。"""
+
+    # ------------------------------------------------------------------
+    # 工具方法
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_style_block(style: StyleProfile | None) -> str:
+        """如果提供了 StyleProfile，构建【爆款风格指令】提示块。
+
+        注入规则（按优先级）：
+        1. 若流派为『通用』 → 将 custom_style_input 作为核心风格底座注入
+        2. 若流派为常规流派且 custom_style_input 有值 →
+           在默认风格指令末尾追加【作者自定义微调】块
+        """
+        if not style:
+            return ""
+
+        # ── 通用流派：custom_style_input 即为核心风格底座 ──
+        if style.genre == "通用":
+            if style.custom_style_input.strip():
+                return f"【核心风格底座 — 通用流派】\n{style.custom_style_input.strip()}\n"
+            # 通用但无自定义输入 → 降级使用 style_prompt（若有）
+            if style.style_prompt:
+                return f"【爆款风格指令】\n类型：{style.genre}\n{style.style_prompt}\n"
+            return ""
+
+        # ── 常规流派 ──
+        if not style.style_prompt:
+            return ""
+
+        base = f"【爆款风格指令】\n类型：{style.genre}\n{style.style_prompt}\n"
+
+        # 若用户填写了自定义风格微调 → 追加
+        if style.custom_style_input.strip():
+            base += (
+                f"\n【作者自定义微调】\n"
+                f"在以上流派风格基础上，作者额外补充了以下自定义风格要求：\n"
+                f"{style.custom_style_input.strip()}\n"
+            )
+
+        return base
+
+    @staticmethod
+    def _build_timeline_block(timeline: list[TimelineEntry] | None) -> str:
+        """如果前端传入了 timeline（非空），构建【前情提要与世界线现状】提示块。
+
+        这是长篇连载的核心记忆机制：
+        - 将之前所有章节的摘要与状态变更浓缩成一块"硬约束"
+        - 警告大模型绝对不能与既定事实冲突，防止剧情前后矛盾。
+        """
+        if not timeline:
+            return ""
+
+        blocks: list[str] = []
+        blocks.append(f"【最近动态与前情提要 (最近 {len(timeline)} 章)】")
+        blocks.append("以下内容是最近章节中已经发生且不可更改的既定事实。")
+        blocks.append("你在撰写新章节时，必须严格对齐以下所有条目，绝对不允许与它们产生任何矛盾：")
+        blocks.append("")
+
+        for entry in timeline:
+            blocks.append(f"─── 第 {entry.chapter_number} 章 ───")
+            if entry.summary:
+                blocks.append(f"剧情摘要：{entry.summary}")
+            if entry.state_changes:
+                blocks.append(f"关键状态变更：{entry.state_changes}")
+            blocks.append("")
+
+        blocks.append("【约束指令】")
+        blocks.append("1. 上述所有条目均为已发生的「既定事实」，新章节的内容必须完全兼容这些事实。")
+        blocks.append("2. 角色境界、伤势、宝物持有、人际关系等状态必须与 timeline 中记录的一致。")
+        blocks.append(
+            "3. 如果新章节需要推进某个角色的变化（如突破、死亡），请在后续新章节中合理描写，"
+            "但不得推翻 timeline 中已记录的状态。"
+        )
+        blocks.append("")
+
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _build_hierarchical_memory_block(
+        timeline: list[TimelineEntry] | None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """构建分层记忆提示块 — 百万字长篇的核心上下文管理。
+
+        注入策略（从宏观到微观）：
+        1. 全书级摘要（100-200 字）— 帮助 LLM 理解全书主旨
+        2. 当前弧线摘要（500-1000 字）— 弧线级中期记忆（超长篇用）
+        3. 最近 2 卷摘要（每卷 200-400 字）— 卷级中期记忆
+        4. 最近 10 章详细 timeline — 短期精确记忆
+
+        若无卷级/全书摘要，降级为原有 timeline 模式。
+        若传入 budget，按优先级消费 token 预算（全书 > 弧线 > 卷级 > 章级）。
+        """
+        if current_arc is not None and isinstance(current_arc, dict):
+            current_arc = _to_obj(current_arc)
+        blocks: list[str] = []
+
+        # ── 全书级摘要（最高优先级） ──
+        if novel_summary and novel_summary.summary:
+            novel_block = f"【全书主线摘要】\n{novel_summary.summary}\n"
+            if budget:
+                novel_block = budget.consume_or_omit(novel_block, label="全书摘要")
+            if novel_block:
+                blocks.append(novel_block)
+
+        # ── 当前弧线摘要（第二优先级 — 超长篇核心记忆） ──
+        arc_id = getattr(current_arc, "id", None)
+        arc_title = getattr(current_arc, "title", "未知弧线")
+        arc_start_ch = getattr(current_arc, "start_chapter", 1)
+        arc_end_ch = getattr(current_arc, "end_chapter", None)
+        arc_planned = getattr(current_arc, "planned_chapters", 50)
+        arc_conflict = getattr(current_arc, "core_conflict", "")
+        arc_resolution = getattr(current_arc, "resolution", "")
+        if current_arc and arc_summaries:
+            # 查找当前弧线的摘要
+            current_arc_summary = None
+            for a in arc_summaries:
+                if a.arc_id == arc_id:
+                    current_arc_summary = a
+                    break
+            if current_arc_summary and current_arc_summary.summary:
+                arc_lines: list[str] = []
+                arc_lines.append(
+                    f"【当前故事弧线】「{arc_title}」"
+                    f"（第{arc_start_ch}-{arc_end_ch or '?'}章）"
+                )
+                arc_lines.append(f"核心冲突：{arc_conflict}")
+                arc_lines.append(f"弧线摘要：{current_arc_summary.summary}")
+                if current_arc_summary.key_events:
+                    arc_lines.append(f"关键事件：{'；'.join(current_arc_summary.key_events[:5])}")
+                arc_block = "\n".join(arc_lines) + "\n"
+                if budget:
+                    arc_block = budget.consume_or_omit(arc_block, label="弧线摘要")
+                if arc_block:
+                    blocks.append(arc_block)
+        elif current_arc:
+            # 没有弧线摘要但有活跃弧线时，注入弧线基本信息
+            arc_info = (
+                f"【当前故事弧线】「{arc_title}」"
+                f"（第{arc_start_ch}-{arc_planned + arc_start_ch - 1}章计划）\n"
+                f"核心冲突：{arc_conflict}\n"
+                f"预期结局：{arc_resolution}\n"
+            )
+            if budget:
+                arc_info = budget.consume_or_omit(arc_info, label="弧线信息")
+            if arc_info:
+                blocks.append(arc_info)
+
+        # ── 卷级摘要（最近 2 卷，中优先级） ──
+        if volume_summaries:
+            recent_volumes = volume_summaries[-2:]
+            if recent_volumes:
+                vol_lines: list[str] = []
+                vol_lines.append("【近期卷级剧情回顾】")
+                for vol in recent_volumes:
+                    vol_lines.append(f"── 第 {vol.volume_number} 卷：{vol.title}（第{vol.start_chapter}-{vol.end_chapter}章）──")
+                    vol_lines.append(vol.summary)
+                    if vol.key_events:
+                        vol_lines.append(f"关键事件：{'；'.join(vol.key_events[:5])}")
+                    vol_lines.append("")
+                vol_block = "\n".join(vol_lines)
+                if budget:
+                    vol_block = budget.consume_or_omit(vol_block, label="卷级摘要")
+                if vol_block:
+                    blocks.append(vol_block)
+
+        # ── 最近 10 章详细 timeline（短期精确记忆，最低优先级） ──
+        if timeline:
+            recent = timeline[-10:]
+            tl_lines: list[str] = []
+            tl_lines.append(f"【最近动态与前情提要 (最近 {len(recent)} 章)】")
+            tl_lines.append("以下内容是最近章节中已经发生且不可更改的既定事实。")
+            tl_lines.append("你在撰写新章节时，必须严格对齐以下所有条目，绝对不允许与它们产生任何矛盾：")
+            tl_lines.append("")
+
+            for entry in recent:
+                tl_lines.append(f"─── 第 {entry.chapter_number} 章 ───")
+                if entry.summary:
+                    tl_lines.append(f"剧情摘要：{entry.summary}")
+                if entry.state_changes:
+                    tl_lines.append(f"关键状态变更：{entry.state_changes}")
+                tl_lines.append("")
+
+            tl_lines.append("【约束指令】")
+            tl_lines.append("1. 上述所有条目均为已发生的「既定事实」，新章节的内容必须完全兼容这些事实。")
+            tl_lines.append("2. 角色境界、伤势、宝物持有、人际关系等状态必须与 timeline 中记录的一致。")
+            tl_lines.append(
+                "3. 如果新章节需要推进某个角色的变化（如突破、死亡），请在后续新章节中合理描写，"
+                "但不得推翻 timeline 中已记录的状态。"
+            )
+            tl_lines.append("")
+            tl_block = "\n".join(tl_lines)
+            if budget:
+                tl_block = budget.consume_or_omit(tl_block, label="章节时间线")
+            if tl_block:
+                blocks.append(tl_block)
+
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _build_pacing_control_block(
+        chapter_number: int,
+        target_total_chapters: int | None,
+        current_arc: StoryArc | None = None,
+    ) -> str:
+        """构建【节奏控制指令】提示块 — 智能完结与字数控场核心。
+
+        根据剧情进度动态注入不同的完结/控场指令：
+        - 有活跃弧线 → 弧线级节奏控制（最优先）
+        - 未设总章数 → 自然推进，大纲已理顺则引入完结高潮
+        - 进度 < 70% → 维持铺垫，展开世界观
+        - 70% ≤ 进度 < 90% → 收拢支线，推向高潮
+        - 进度 ≥ 90% → 强制完结终章指令
+        """
+        if current_arc is not None and isinstance(current_arc, dict):
+            current_arc = _to_obj(current_arc)
+        blocks: list[str] = []
+        blocks.append("【节奏控制指令】")
+
+        # ── 弧线感知模式（最优先） ──
+        arc_status = getattr(current_arc, "status", None)
+        arc_start = getattr(current_arc, "start_chapter", 1)
+        arc_planned = getattr(current_arc, "planned_chapters", 50)
+        if current_arc and arc_status == "active":
+            arc_chapter = chapter_number - arc_start + 1
+            arc_total = arc_planned
+            arc_progress = arc_chapter / arc_total if arc_total > 0 else 0
+
+            blocks.append(
+                f"当前处于第 {getattr(current_arc, 'order', '?')} 个弧线「{getattr(current_arc, 'title', '未知弧线')}」"
+                f"（第 {arc_start}-{arc_start + arc_total - 1} 章，"
+                f"共 {arc_total} 章计划）。"
+            )
+            blocks.append(
+                f"弧线进度：第 {chapter_number} 章 / 弧线第 {arc_chapter} 章"
+                f"（弧线进度 {arc_progress:.0%}）。"
+            )
+            blocks.append(f"本弧线核心冲突：{getattr(current_arc, 'core_conflict', '未知')}")
+
+            # ── 阶段里程碑注入（核心防rush机制） ──
+            current_phase = None
+            phases = getattr(current_arc, "phases", None) or []
+            if phases:
+                # arc_chapter 是 1-based，phase offset 是 0-based
+                offset_in_arc = arc_chapter - 1
+                for phase in phases:
+                    if getattr(phase, "start_offset", 0) <= offset_in_arc < getattr(phase, "end_offset", 0):
+                        current_phase = phase
+                        break
+                # 降级：如果没找到匹配的阶段，用最后一个
+                if current_phase is None and phases:
+                    last_phase = phases[-1]
+                    if offset_in_arc >= getattr(last_phase, "start_offset", 0):
+                        current_phase = last_phase
+
+            if current_phase:
+                phase_ch = arc_chapter - getattr(current_phase, "start_offset", 0)
+                phase_total = getattr(current_phase, "end_offset", 0) - getattr(current_phase, "start_offset", 0)
+                blocks.append("")
+                blocks.append(
+                    f"📍【当前阶段】阶段{getattr(current_phase, 'phase_order', '?')}：{getattr(current_phase, 'title', '未知')}"
+                    f"（弧线内第 {phase_ch}/{phase_total} 章）"
+                )
+                if getattr(current_phase, "narrative_task", ""):
+                    blocks.append(f"✅ 本阶段任务：{current_phase.narrative_task}")
+                if getattr(current_phase, "forbidden_rush", ""):
+                    blocks.append(f"🚫 严禁提前推进：{current_phase.forbidden_rush}")
+                blocks.append(
+                    "【铁律】你只能写本阶段任务范围内的内容。"
+                    "禁止跳过本阶段去写后续阶段的剧情。"
+                    "宁可多写细节、多铺垫、多刻画角色内心，也不许越界推进。"
+                )
+            else:
+                # 无阶段里程碑时的降级逻辑
+                if arc_progress < 0.30:
+                    blocks.append(
+                        "剧情处于【弧线铺垫阶段】—— 逐步展开本弧线的核心矛盾，"
+                        "建立新的威胁/势力/谜题。不要急于解决冲突。"
+                    )
+                elif arc_progress < 0.70:
+                    blocks.append(
+                        "剧情处于【弧线发展阶段】—— 深化冲突，推高紧张度，"
+                        "展开角色在本弧线中的成长和抉择。"
+                    )
+                elif arc_progress < 0.90:
+                    blocks.append(
+                        "剧情处于【弧线高潮阶段】—— 迅速收拢本弧线的支线，"
+                        "推向核心冲突的爆发点。"
+                    )
+                else:
+                    is_last = getattr(current_arc, "is_last_arc", False)
+                    blocks.append(
+                        f"🚨【弧线终章 — 「{getattr(current_arc, 'title', '未知弧线')}」即将完结！】🚨\n"
+                        f"收束条件：{getattr(current_arc, 'resolution', '未知')}\n"
+                        "本弧线的核心冲突必须在接下来的 1-3 章内解决。"
+                        "交代清楚本弧线所有关键角色的阶段性结局。"
+                    )
+                    if is_last:
+                        blocks.append(
+                            "⚠️ 这是全书最后一条弧线！所有伏笔必须回收，"
+                            "所有角色弧线必须完结，给出完整的全书闭环。"
+                            "严禁开启新剧情、新支线或新伏笔！"
+                        )
+                    else:
+                        blocks.append("为下一个故事弧线留下引子/悬念。")
+            blocks.append("")
+            return "\n".join(blocks)
+
+        if target_total_chapters is None or target_total_chapters <= 0:
+            # 未设定总章数 — 自然推进模式，但设最低章数保护
+            blocks.append(
+                f"未设定预期总章数。当前已写到第 {chapter_number} 章。"
+            )
+            if chapter_number < 80:
+                blocks.append(
+                    "⚠️ 当前章数不足 80 章，严禁仓促完结！这是一部长篇小说，"
+                    "必须有足够的世界观展开、支线剧情、角色成长和势力博弈。"
+                )
+                blocks.append(
+                    "请继续深化剧情：展开新支线、引入新势力/角色、设计阶段性小高潮，"
+                    "让故事层次更加丰富。不要急于收拢主线。"
+                )
+            else:
+                blocks.append("请根据当前剧情高潮自然推进故事发展。")
+                blocks.append(
+                    "若大纲剧情已充分展开、所有支线已收拢、核心冲突已爆发，"
+                    "可适时引入完结高潮。但必须确认：所有伏笔已回收、所有角色弧线已完成。"
+                )
+            blocks.append("不要刻意拖长剧情，也不要仓促完结——保持一个自然的故事弧线。")
+        else:
+            progress = chapter_number / target_total_chapters
+            if progress < 0.70:
+                # 前期：铺垫展开
+                blocks.append(
+                    f"当前进度：第 {chapter_number} 章 / 共 {target_total_chapters} 章 "
+                    f"（{progress:.0%}）。"
+                )
+                blocks.append("剧情处于【前期铺垫阶段】。")
+                blocks.append("维持剧情铺垫，稳步展开世界观和支线冲突。")
+                blocks.append("适当埋设伏笔，丰富角色关系网，但不要过早引爆核心矛盾。")
+            elif progress < 0.90:
+                # 中期：收拢高潮
+                blocks.append(
+                    f"当前进度：第 {chapter_number} 章 / 共 {target_total_chapters} 章 "
+                    f"（{progress:.0%}）。"
+                )
+                blocks.append("剧情处于【高潮冲刺阶段】！")
+                blocks.append("迅速将所有支线收拢，将矛盾推向全书最高潮。")
+                blocks.append("尽量减少新设定引入，聚焦在已存在的冲突和谜题上。")
+            else:
+                # 终章：强制完结
+                blocks.append(
+                    f"当前进度：第 {chapter_number} 章 / 共 {target_total_chapters} 章 "
+                    f"（{progress:.0%}）。"
+                )
+                blocks.append("🚨【完结终章指令 — 本书即将完结！】🚨")
+                blocks.append("本章必须是终极决战或大团圆收尾！")
+                blocks.append("彻底交代所有核心角色的结局。")
+                blocks.append("给出完美的「全书完」闭环，严禁开启新剧情或新伏笔！")
+                blocks.append("所有未解之谜必须在本章内给出明确交代。")
+
+        blocks.append("")
+        return "\n".join(blocks)
+
+    @staticmethod
+    def build_world_context(
+        world: WorldSetting,
+        max_len: int = 800,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """将 WorldSetting 压缩为紧凑的上下文文本（跳过 id/version/时间戳）。
+
+        若传入 budget，使用 TokenBudget 感知的消费逻辑替代简单截断。
+        """
+        parts: list[str] = []
+        parts.append(f"世界名称：{world.name}")
+        if world.power_system:
+            parts.append(f"力量体系：{'、'.join(world.power_system)}")
+        if world.core_rules:
+            parts.append(f"核心规则：{world.core_rules[:200]}")
+        if world.historical_background:
+            parts.append(f"历史背景：{world.historical_background[:200]}")
+        if world.geography:
+            parts.append(f"地理环境：{'、'.join(world.geography)}")
+        if world.technological_level:
+            parts.append(f"科技水平：{world.technological_level}")
+        if world.cultural_features:
+            parts.append(f"文化特征：{'、'.join(world.cultural_features)}")
+        if world.world_tone:
+            parts.append(f"世界基调：{world.world_tone}")
+
+        result = "\n".join(parts)
+        if budget:
+            return budget.consume_or_omit(result[:max_len], label="世界观")
+        return result[:max_len]
+
+    @staticmethod
+    def build_characters_context(
+        characters: list[Character],
+        max_len: int = 1500,
+        budget: TokenBudget | None = None,
+        current_chapter: int | None = None,
+    ) -> str:
+        """将多个角色压缩为结构清晰的文本（分隔线区隔，防止 AI 混淆）。
+
+        若传入 budget，使用 TokenBudget 感知的消费逻辑替代简单截断。
+        若传入 current_chapter，过滤掉尚未到出场章节的角色。
+        """
+        # 按出场章节过滤：只注入已出场的角色
+        visible = characters
+        if current_chapter is not None:
+            visible = [
+                ch for ch in characters
+                if ch.first_appearance_chapter is None
+                or ch.first_appearance_chapter <= current_chapter
+            ]
+
+        blocks: list[str] = []
+        for i, ch in enumerate(visible, start=1):
+            lines: list[str] = []
+            lines.append(f"========== 角色 #{i} ==========")
+            lines.append(f"姓名：{ch.name}")
+            # 标注首次出场章节（仅在非默认值时显示，帮助 LLM 控制角色登场时机）
+            if ch.first_appearance_chapter is not None and ch.first_appearance_chapter > 1:
+                lines.append(f"【首次出场章节：第 {ch.first_appearance_chapter} 章（在此之前不得登场）】")
+            if ch.personality:
+                lines.append(f"性格：{'、'.join(ch.personality)}")
+            if ch.occupation:
+                lines.append(f"职业：{ch.occupation}")
+            if ch.abilities:
+                lines.append(f"能力：{'、'.join(ch.abilities)}")
+            if ch.background_story:
+                lines.append(f"背景故事：{ch.background_story[:200]}")
+            if ch.appearance:
+                lines.append(f"外貌：{ch.appearance[:100]}")
+            if ch.motivation:
+                lines.append(f"核心动机：{ch.motivation[:100]}")
+            if ch.faction:
+                lines.append(f"所属势力：{ch.faction}")
+            lines.append("=" * 28)
+            blocks.append("\n".join(lines))
+
+        result = "\n\n".join(blocks)
+        if budget:
+            return budget.consume_or_omit(result[:max_len], label="角色表")
+        return result[:max_len]
+
+    @staticmethod
+    def build_plot_context(
+        plot: PlotOutline,
+        max_len: int = 3000,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """将 PlotOutline 压缩为剧情上下文（跳过 id/main_characters/version/时间戳）。
+
+        若传入 budget，使用 TokenBudget 感知的消费逻辑替代简单截断。
+        """
+        parts: list[str] = []
+        if plot.core_conflict:
+            parts.append(f"核心冲突：{plot.core_conflict[:200]}")
+
+        # 优先使用卷+弧结构，否则回退到 acts 向后兼容
+        if plot.volumes:
+            for vol in plot.volumes:
+                vol_line = f"【第{vol.order}卷·{vol.title}】{vol.summary[:120]}"
+                # 列出该卷下的弧线
+                vol_arcs = [a for a in plot.arcs if a.volume_order == vol.order]
+                if vol_arcs:
+                    arc_parts = []
+                    for a in vol_arcs:
+                        arc_parts.append(f"  弧{a.order}「{a.title}」{a.summary[:80]}（{a.planned_chapters}章，冲突：{a.core_conflict[:60]}）")
+                    vol_line += "\n" + "\n".join(arc_parts)
+                parts.append(vol_line)
+        else:
+            for act in plot.acts:
+                parts.append(f"【第{act.order}卷】{act.title}：{act.summary[:150]}")
+
+        if plot.theme:
+            parts.append(f"主题：{plot.theme}")
+        if plot.narrative_perspective:
+            parts.append(f"叙事视角：{plot.narrative_perspective}")
+
+        result = "\n".join(parts)
+        if budget:
+            return budget.consume_or_omit(result[:max_len], label="剧情大纲")
+        return result[:max_len]
+
+    # ------------------------------------------------------------------
+    # 世界观生成 (World Generation)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_world_system_prompt(style_hint: str = "", style: StyleProfile | None = None) -> str:
+        """世界观生成的 System Prompt。"""
+        prompt = "你是一个资深小说设定师，擅长为奇幻、科幻、仙侠等各类题材构建严谨且富有想象力的世界观设定。"
+        if style_hint:
+            prompt += f"\n风格要求：{style_hint}"
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        return prompt
+
+    @staticmethod
+    def build_world_user_prompt(user_input: str) -> str:
+        """世界观生成的 User Prompt。"""
+        return (
+            f"请根据以下提示，生成一个完整的世界观设定，"
+            f"包括世界名称、力量体系、核心规则、历史背景、地理环境等：\n\n{user_input}\n\n"
+            f"【重要】请根据当前选择的流派和世界观描述，额外为本书拟定一个极其符合网文爆款逻辑、吸引人的『书名』"
+            f"（例如：如果是末世吐槽流，起名如《末世：我靠弹幕吐槽成神》）。"
+            f"请将书名作为 JSON 的 novel_title 字段连同世界观一起返回。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"novel_title":"书名","name":"世界名称","power_system":["力量体系1","力量体系2"],"core_rules":"核心规则描述","historical_background":"历史背景","geography":["地理1","地理2"],"technological_level":"科技水平或null","cultural_features":["文化1","文化2"],"world_tone":"世界基调或null"}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 角色生成 (Character Generation)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_character_system_prompt(
+        style: StyleProfile | None = None,
+        male_lead_name: str | None = None,
+        female_lead_name: str | None = None,
+    ) -> str:
+        """角色生成的 System Prompt。
+
+        支持【导演模式】主角定制：
+        若传入了 male_lead_name 或 female_lead_name，在 prompt 末尾
+        注入【强制核心设定】指令，约束大模型不得更改主角名字，
+        所有设定和剧情必须以指定主角为绝对核心。
+        """
+        prompt = (
+            "你是一个资深角色设定师。你擅长在世界观约束下设计有血有肉的角色，"
+            "确保角色的能力、背景与世界观高度一致，且性格鲜明。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+
+        # ── 导演模式：主角定制 ─────────────────────────────────────
+        if male_lead_name or female_lead_name:
+            male_part = male_lead_name or "（未指定）"
+            female_part = female_lead_name or "（未指定）"
+            prompt += (
+                "\n\n【强制核心设定】\n"
+                f"用户已指定男主名为【{male_part}】，女主名为【{female_part}】，"
+                "你生成的所有人物设定和剧情线必须以此二人为绝对核心，严禁更改名字！"
+            )
+
+        return prompt
+
+    @staticmethod
+    def build_batch_characters_system_prompt(
+        style: StyleProfile | None = None,
+        names: list[str] | None = None,
+    ) -> str:
+        """批量角色生成的 System Prompt。
+
+        核心逻辑：
+        - 若 names 非空 → AI 必须严格使用这些姓名，为每个名字生成完整人物卡，禁止增删改名。
+        - 若 names 为空或 None → AI 根据世界观自然衍生一男一女核心主角（名字由 AI 自行构思）。
+        """
+        prompt = (
+            "你是一个资深角色设定师。你擅长在世界观约束下设计有血有肉的角色，"
+            "确保角色的能力、背景与世界观高度一致，且性格鲜明。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+
+        if names and len(names) > 0:
+            # ── 有名：强制使用传入名单 ──
+            prompt += "\n\n【用户已指定角色名 — 强制核心设定】\n"
+            prompt += "你必须严格按照以下名单中的姓名为每个角色生成完整人物卡，严禁更改、遗漏或增补多余主角！\n"
+            for i, n in enumerate(names, start=1):
+                prompt += f"  {i}. {n}\n"
+            prompt += (
+                "\n请为以上每个角色生成完整的角色设定（性格、职业、能力、背景故事、外貌、核心动机等），"
+                "每个角色必须与世界观高度契合。"
+            )
+        else:
+            # ── 无名：自然衍生一男一女核心主角 ──
+            prompt += (
+                "\n\n【用户未指定角色名 — 自动衍生】\n"
+                "请根据当前世界观的特点，自然衍生出两位核心主角（一男一女），"
+                "包括他们的姓名、性格、职业、能力、背景故事、外貌、核心动机等设定。\n"
+                "姓名由你根据世界观的文化背景自行构思，要求贴切且易于记忆。"
+            )
+
+        return prompt
+
+    @staticmethod
+    def build_batch_characters_user_prompt(world_context: str) -> str:
+        """批量角色生成的 User Prompt — 基于世界观自动推导所有必要角色。"""
+        return (
+            f"【当前世界观】\n{world_context}\n\n"
+            f"请基于上述世界观，生成所有要求的角色设定。\n"
+            f"每个角色都需要包含以下标准人物卡字段：\n"
+            f"  - name：姓名\n"
+            f"  - gender：性别\n"
+            f"  - occupation：职业/身份\n"
+            f"  - personality：性格标签数组\n"
+            f"  - background_story：背景故事\n"
+            f"  - abilities：核心能力/金手指数组\n"
+            f"  - appearance：外貌描述\n"
+            f"  - motivation：核心动机\n"
+            f"  - faction：所属势力或null\n"
+            f"  - age：年龄数字或null\n\n"
+            f"请严格按 JSON 数组格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'[{{"name":"姓名","gender":"男/女","occupation":"职业/身份","personality":["性格1","性格2"],"background_story":"背景故事","abilities":["能力1","能力2"],"appearance":"外貌描述","motivation":"核心动机","faction":"所属势力或null","age":年龄数字或null}}]'
+        )
+
+    @staticmethod
+    def build_extra_character_system_prompt(
+        style: StyleProfile | None = None,
+    ) -> str:
+        """配角生成的 System Prompt — 生成单个配角，不涉及主角核心设定。"""
+        prompt = (
+            "你是一个资深角色设定师。你擅长在世界观约束下设计有血有肉的角色，"
+            "确保角色的能力、背景与世界观高度一致，且性格鲜明。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        return prompt
+
+    @staticmethod
+    def build_extra_character_user_prompt(world_context: str, character_hint: str) -> str:
+        """配角生成的 User Prompt — 用户自由描述配角，不设主角约束。"""
+        return (
+            f"【当前世界观】\n{world_context}\n\n"
+            f"【角色要求】\n请基于上述世界观，设计一个配角。\n"
+            f"用户对角色的描述：{character_hint}\n\n"
+            f"请输出角色的姓名、性格、职业、能力、背景故事、外貌、核心动机等设定。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"name":"姓名","personality":["性格1","性格2"],"occupation":"职业","abilities":["能力1","能力2"],"background_story":"背景故事","appearance":"外貌描述","motivation":"核心动机","faction":"所属势力或null","gender":"性别或null","age":年龄数字或null}}'
+        )
+
+    @staticmethod
+    def build_character_user_prompt(world_context: str, character_hint: str) -> str:
+        """角色生成的 User Prompt — 融合世界观上下文与用户对角色的要求。"""
+        return (
+            f"【当前世界观】\n{world_context}\n\n"
+            f"【角色要求】\n请基于上述世界观，设计一个符合该世界规则的角色。\n"
+            f"用户对角色的描述：{character_hint}\n\n"
+            f"请输出角色的姓名、性格、职业、能力、背景故事、外貌、核心动机等设定。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"name":"姓名","personality":["性格1","性格2"],"occupation":"职业","abilities":["能力1","能力2"],"background_story":"背景故事","appearance":"外貌描述","motivation":"核心动机","faction":"所属势力或null","gender":"性别或null","age":年龄数字或null}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 剧情生成 (Plot Generation)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_plot_system_prompt(style: StyleProfile | None = None) -> str:
+        """剧情大纲生成的 System Prompt。"""
+        prompt = (
+            "你是一个资深剧情架构师，擅长编织扣人心弦的故事情节。"
+            "你会基于世界观和角色设定，设计出结构严谨、冲突鲜明、节奏合理的剧情大纲。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        return prompt
+
+    @staticmethod
+    def build_plot_user_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_hint: str,
+        target_total_chapters: int | None = None,
+    ) -> str:
+        """剧情大纲生成的 User Prompt — 融合世界观、角色表和剧情诉求。
+
+        当 target_total_chapters 不为 None 时，会生成弧线级大纲（arcs）。
+        """
+        base = (
+            f"【世界观设定】\n{world_context}\n\n"
+            f"【主要角色】\n{characters_context}\n\n"
+            f"【剧情要求】\n{plot_hint}\n\n"
+        )
+
+        if target_total_chapters and target_total_chapters > 0:
+            expected_vols = max(3, round(target_total_chapters / 150))
+            base += (
+                f"请为一部 {target_total_chapters} 章的长篇小说规划卷结构。\n\n"
+                f"【要求】\n"
+                f"- 输出合法 JSON，不要输出其他文字\n"
+                f"- 恰好 {expected_vols} 个卷\n"
+                f"- 每卷字段：title（卷名，不加「第X卷」前缀）、summary（100-200字概要）、"
+                f"estimated_chapters（本卷章数）、division_criteria（划分理由）\n"
+                f"- estimated_chapters：你认为该卷故事需要多少章，按情节完整性填写\n"
+                f"- 同时输出 core_conflict、theme、narrative_perspective\n\n"
+                f"JSON 格式：\n"
+                f'{{"core_conflict":"...","theme":"...","narrative_perspective":"...","volumes":['
+                f'{{"title":"卷名","summary":"概要","estimated_chapters":100,"division_criteria":"理由"}},'
+                f'{{"title":"卷名","summary":"概要","estimated_chapters":100,"division_criteria":"理由"}}'
+                f']}}'
+            )
+        else:
+            base += (
+                f"请基于以上世界观和角色，设计完整的剧情大纲。\n\n"
+                f"【要求】\n"
+                f"- 必须输出合法 JSON，不要输出任何其他文字\n"
+                f"- 输出 volumes 数组\n"
+                f"- 每卷必须有 title、summary、estimated_chapters、division_criteria 四个字段\n"
+                f"- title 只写卷名（如：凡人入道、宗门崛起），不要写「第X卷：」前缀\n"
+                f"- estimated_chapters 必须为整数，建议每卷 100~200 章\n"
+                f"- summary 约 100-200 字，概括本卷核心剧情\n"
+                f"- 同时输出 core_conflict（核心冲突）、theme（主题）、narrative_perspective（叙事视角）\n\n"
+                f"JSON 格式：\n"
+                f'{{"core_conflict":"核心冲突描述","theme":"主题主旨或null","narrative_perspective":"叙事视角或null","volumes":['
+                f'{{"title":"卷名","summary":"本卷概要","estimated_chapters":180,"division_criteria":"划分理由"}},'
+                f'{{"title":"卷名","summary":"本卷概要","estimated_chapters":180,"division_criteria":"划分理由"}}]}}'
+            )
+        return base
+
+    # ------------------------------------------------------------------
+    # 章内细纲生成 (Chapter Outline Generation) — 路线 B 第一步
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_volume_split_system_prompt() -> str:
+        """卷拆分的 System Prompt — 将一个大卷拆为 2~3 个子卷。"""
+        return (
+            "你是一位资深长篇网文架构师。你的任务是将一个过大的卷拆分为 2~3 个更小的子卷。\n"
+            "每个子卷必须有独立的标题和概要，且保持剧情的连贯性。\n"
+            "禁止输出任何 JSON 以外的文字。"
+        )
+
+    @staticmethod
+    def build_volume_split_user_prompt(
+        volume_title: str,
+        volume_summary: str,
+        volume_chapters: int,
+        max_chapters_per_vol: int,
+    ) -> str:
+        """卷拆分的 User Prompt。"""
+        split_count = max(2, -(-volume_chapters // max_chapters_per_vol))  # 向上取整
+        return (
+            f"请将以下卷拆分为 {split_count} 个子卷，每卷不超过 {max_chapters_per_vol} 章。\n\n"
+            f"【原卷信息】\n"
+            f"标题：{volume_title}\n"
+            f"章数：{volume_chapters} 章\n"
+            f"概要：{volume_summary}\n\n"
+            f"【要求】\n"
+            f"- 子卷标题简短（不超过10字），不要写「第X卷：」前缀\n"
+            f"- 子卷概要 50~150 字，描述本子卷的核心剧情\n"
+            f"- 子卷章数之和必须约等于 {volume_chapters}\n"
+            f"- 保持剧情连贯性，按叙事节点自然划分\n\n"
+            f"JSON 格式：\n"
+            f'{{"sub_volumes":['
+            f'{{"title":"子卷标题","summary":"子卷概要","estimated_chapters":100,"division_criteria":"划分理由"}},'
+            f'{{"title":"子卷标题","summary":"子卷概要","estimated_chapters":100,"division_criteria":"划分理由"}}]}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 章内细纲生成 (Chapter Outline Generation) — 路线 B 第一步
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_chapter_outline_system_prompt(
+        style: StyleProfile | None = None,
+        timeline: list[TimelineEntry] | None = None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+        character_states_context: str = "",
+        foreshadowing_context: str = "",
+        smart_context: str = "",
+    ) -> str:
+        """章内细纲生成的 System Prompt。
+
+        生成 3~4 个细分情节小节，供用户干预编辑。
+        """
+        prompt = (
+            "你是一个资深小说作者，擅长在既定的世界观和剧情框架下，"
+            "为每一章设计结构清晰、节奏合理的情节小节。"
+            "你会将一整章内容拆分为 3~4 个有起承转合的情节片段。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        memory_block = PromptManager._build_hierarchical_memory_block(
+            timeline, volume_summaries, novel_summary,
+            arc_summaries=arc_summaries, current_arc=current_arc, budget=budget,
+        )
+        if memory_block:
+            prompt += f"\n\n{memory_block}"
+
+        # ── 超长篇质量保障注入 ─────────────────────────────────
+        if character_states_context:
+            block = character_states_context
+            if budget:
+                block = budget.consume_or_omit(block, label="角色状态")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if foreshadowing_context:
+            block = foreshadowing_context
+            if budget:
+                block = budget.consume_or_omit(block, label="伏笔清单")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if smart_context:
+            block = smart_context
+            if budget:
+                block = budget.consume_or_omit(block, label="相关历史")
+            if block:
+                prompt += f"\n\n{block}"
+
+        return prompt
+
+    @staticmethod
+    def build_chapter_outline_user_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+        previous_summary: str,
+        chapter_number: int,
+        target_total_chapters: int | None = None,
+        words_per_chapter: int = 3000,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """章内细纲生成的 User Prompt。
+
+        注入节奏控制指令，让 AI 根据【当前第 X 章 / 预期 Y 章】的进度
+        来分配每个小节的篇幅和情节密度。
+        """
+        pacing_block = PromptManager._build_pacing_control_block(
+            chapter_number, target_total_chapters, current_arc=current_arc
+        )
+
+        lines = [
+            f"【世界观设定】\n{world_context}",
+            f"【本章出场角色】\n{characters_context}",
+            f"【当前剧情节点】\n{plot_context}",
+        ]
+        if previous_summary:
+            prev_block = f"【前文概要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                lines.append(prev_block)
+        lines.append(pacing_block)
+        lines.append(
+            f"请根据以上上下文，为第 {chapter_number} 章设计 3~4 个细分情节小节。\n\n"
+            f"【设计要求】\n"
+            f"1. 每个小节应有明确的情节推进，标注小节标题和简要展开描述。\n"
+            f"2. 小节之间要有起承转合和逻辑连贯性。\n"
+            f"3. 将节奏控制指令中的要求落实到每个小节的篇幅分配中。\n"
+            f"4. 总字数目标约为 {words_per_chapter} 字左右，合理分配到各个小节。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"title":"第{chapter_number}章标题","items":[{{"order":1,"title":"小节1标题","description":"小节1的展开描述"}},{{"order":2,"title":"小节2标题","description":"小节2的展开描述"}}]}}'
+        )
+        return "\n\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # 书名再生
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_regenerate_novel_title_prompt(
+        world_setting_text: str,
+        style_text: str,
+        characters_text: str,
+        plot_text: str,
+    ) -> str:
+        """基于当前世界观、风格、角色和剧情，AI 重新生成一个更带感的网文书名。"""
+        return (
+            "你是一位经验丰富的网文编辑，擅长为小说取一个抓眼球的标题。\n\n"
+            f"【世界观设定】\n{world_setting_text}\n\n"
+            f"【风格约束】\n{style_text}\n\n"
+            f"【核心角色】\n{characters_text}\n\n"
+            f"【剧情概要】\n{plot_text}\n\n"
+            "请根据以上内容，生成一个足够吸睛的网文书名（限15字以内，包含关键爽点或世界观特色）。\n"
+            "直接输出书名文本，不要输出 JSON 或任何附加说明。"
+        )
+
+    # ------------------------------------------------------------------
+    # 章节生成 (Chapter Generation) — 路线 B 第二步 / 原有接口
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_chapter_system_prompt(
+        style: StyleProfile | None = None,
+        timeline: list[TimelineEntry] | None = None,
+        temp_injection: str | None = None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+        character_states_context: str = "",
+        foreshadowing_context: str = "",
+        smart_context: str = "",
+    ) -> str:
+        """章节生成的 System Prompt。
+
+        支持【导演模式】临时加戏：
+        若传入了 temp_injection，在 prompt 末尾注入【导演临时加戏指令】，
+        要求大模型在不破坏主线的前提下自然融入指定元素。
+
+        支持分层记忆注入（百万字长篇核心）：
+        - 全书级摘要 + 最近 2 卷摘要 + 最近 10 章详细 timeline
+
+        超长篇质量保障注入：
+        - character_states_context: 角色当前状态
+        - foreshadowing_context: 未解决伏笔清单
+        - smart_context: 智能检索的相关历史上下文
+        """
+        prompt = (
+            "你是一个资深小说作者，擅长在既定的世界观和剧情框架下，"
+            "创作连贯流畅、细节丰富、人物个性鲜明的章节内容。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        memory_block = PromptManager._build_hierarchical_memory_block(
+            timeline, volume_summaries, novel_summary,
+            arc_summaries=arc_summaries, current_arc=current_arc, budget=budget,
+        )
+        if memory_block:
+            prompt += f"\n\n{memory_block}"
+
+        # ── 超长篇质量保障注入 ─────────────────────────────────
+        if character_states_context:
+            block = character_states_context
+            if budget:
+                block = budget.consume_or_omit(block, label="角色状态")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if foreshadowing_context:
+            block = foreshadowing_context
+            if budget:
+                block = budget.consume_or_omit(block, label="伏笔清单")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if smart_context:
+            block = smart_context
+            if budget:
+                block = budget.consume_or_omit(block, label="相关历史")
+            if block:
+                prompt += f"\n\n{block}"
+
+        # ── 导演模式：临时加戏 ─────────────────────────────────────
+        if temp_injection:
+            prompt += (
+                "\n\n【导演临时加戏指令】\n"
+                "请在绝对不破坏原有主线和剧情逻辑的前提下，寻找最合适的时机，"
+                f"极其自然、顺滑地将以下元素融入本章：【{temp_injection}】。"
+                "切忌生硬突兀。"
+            )
+
+        return prompt
+
+    @staticmethod
+    def build_chapter_user_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+        previous_summary: str,
+        chapter_number: int,
+        target_total_chapters: int | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """章节生成的 User Prompt — 融合世界、角色、剧情节点和前文（非流式使用）。
+
+        新增 target_total_chapters 参数用于注入节奏控制指令。
+        """
+        pacing_block = PromptManager._build_pacing_control_block(
+            chapter_number, target_total_chapters, current_arc=current_arc
+        )
+
+        lines = [
+            f"【世界观设定】\n{world_context}",
+            f"【本章出场角色】\n{characters_context}",
+            f"【当前剧情节点】\n{plot_context}",
+        ]
+        if previous_summary:
+            prev_block = f"【前文概要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                lines.append(prev_block)
+        lines.append(pacing_block)
+        lines.append(
+            f"请根据以上上下文，撰写第 {chapter_number} 章的内容。\n"
+            f"要求：注意角色性格的一致性，推进剧情发展，结尾留有悬念或转折。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"title":"章节标题","content":"章节正文内容","summary":"本章摘要或null"}}'
+        )
+        return "\n\n".join(lines)
+
+    @staticmethod
+    def build_chapter_from_outline_user_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+        previous_summary: str,
+        chapter_number: int,
+        chapter_outline: ChapterOutline,
+        target_total_chapters: int | None = None,
+        words_per_chapter: int = 3000,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """基于章内细纲扩写正文的 User Prompt。
+
+        路线 B 第二步：AI 必须严格顺着细纲的各小节进行深度扩写，
+        强制卡死字数到 words_per_chapter 左右。
+
+        chapter_outline: 由用户确认/编辑后的章内细纲（含 3~4 个小节）。
+        words_per_chapter: 目标字数，AI 必须尽力达到此规模。
+        """
+        pacing_block = PromptManager._build_pacing_control_block(
+            chapter_number, target_total_chapters, current_arc=current_arc
+        )
+
+        # 将细纲 items 格式化为清晰的列表
+        outline_lines = [f"【第 {chapter_number} 章细纲 — 必须严格遵循以下小节顺序扩写】"]
+        for item in chapter_outline.items:
+            outline_lines.append(f"\n小节 {item.order}：{item.title}")
+            if item.description:
+                outline_lines.append(f"  展开说明：{item.description}")
+        outline_block = "\n".join(outline_lines)
+
+        lines = [
+            f"【世界观设定】\n{world_context}",
+            f"【本章出场角色】\n{characters_context}",
+            f"【当前剧情节点】\n{plot_context}",
+        ]
+        if previous_summary:
+            prev_block = f"【前文概要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                lines.append(prev_block)
+        lines.append(pacing_block)
+        lines.append(outline_block)
+        lines.append(
+            f"\n【扩写要求】\n"
+            f"1. 必须严格按照以上 {len(chapter_outline.items)} 个小节的顺序和主题进行扩写，不可跳过或打乱。\n"
+            f"2. 每个小节必须展开为丰富的叙事段落，融入对话、描写、心理活动等。\n"
+            f"3. 保持角色性格一致性，维持爆款风格节奏。\n"
+            f"4. 【字数硬约束】本章总字数必须达到 {words_per_chapter} 字左右，上下浮动不超过 10%。\n"
+            f"   在扩写时合理分配篇幅到各个小节，确保每个小节都不敷衍。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"title":"第{chapter_number}章标题","content":"章节正文内容","summary":"本章摘要或null"}}'
+        )
+        return "\n\n".join(lines)
+
+    @staticmethod
+    def build_chapter_from_outline_stream_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+        previous_summary: str,
+        chapter_number: int,
+        chapter_outline: ChapterOutline,
+        target_total_chapters: int | None = None,
+        words_per_chapter: int = 3000,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """基于章内细纲扩写正文 — 流式纯文本版本（不输出 JSON）。
+
+        与 build_chapter_from_outline_user_prompt 类似，但要求 LLM 直接输出纯文本，
+        适合流式逐字输出场景。
+        """
+        pacing_block = PromptManager._build_pacing_control_block(
+            chapter_number, target_total_chapters, current_arc=current_arc
+        )
+
+        outline_lines = [f"【第 {chapter_number} 章细纲 — 必须严格遵循以下小节顺序扩写】"]
+        for item in chapter_outline.items:
+            outline_lines.append(f"\n小节 {item.order}：{item.title}")
+            if item.description:
+                outline_lines.append(f"  展开说明：{item.description}")
+        outline_block = "\n".join(outline_lines)
+
+        lines = [
+            f"【世界观设定】\n{world_context}",
+            f"【本章出场角色】\n{characters_context}",
+            f"【当前剧情节点】\n{plot_context}",
+        ]
+        if previous_summary:
+            prev_block = f"【前文概要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                lines.append(prev_block)
+        lines.append(pacing_block)
+        lines.append(outline_block)
+        lines.append(
+            f"\n【扩写要求】\n"
+            f"1. 必须严格按照以上 {len(chapter_outline.items)} 个小节的顺序和主题进行扩写，不可跳过或打乱。\n"
+            f"2. 每个小节必须展开为丰富的叙事段落，融入对话、描写、心理活动等。\n"
+            f"3. 保持角色性格一致性，维持爆款风格节奏。\n"
+            f"4. 本章总字数应达到 {words_per_chapter} 字左右。\n\n"
+            f"【输出格式要求】\n"
+            f"第一行以「第{chapter_number}章：」开头作为章节标题（例如：第{chapter_number}章：命运的交汇），\n"
+            f"空一行后开始写正文。\n"
+            f"正文请直接写故事内容，不要包含任何 JSON 标记或格式说明。\n"
+            f"注意合理分配篇幅到各个小节，确保每个小节都不敷衍。"
+        )
+        return "\n\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # 剧情脑洞推演 (Story Outline Idea) — 第四步：全书架构 + 黄金前三章深度模式
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_story_outline_idea_system_prompt() -> str:
+        """全书架构 + 黄金前三章深度推演的 System Prompt。
+
+        要求 AI 输出两大板块：
+        1. 【全书预设架构】— 整本书的节奏图谱（背景设定冲突、核心力量体系、
+           中期大转折、预期最终大结局或无限流的长线发展逻辑）
+        2. 【黄金前三章细纲】— 前三章详细情节钩子（第一章：黄金开局、
+           第二章：冲突升级、第三章：爽点高潮 + 悬念）
+        """
+        return (
+            "你是一位深谙网文黄金三章节奏与长篇架构艺术的顶级爆款推演师。"
+            "你擅长在既有世界观和角色设定的基础上，精准碰撞出极具爆发力的剧情核心，"
+            "并能从全书高度规划出清晰的节奏图谱，让编辑一眼确认这部作品有「完整的长线生命力」。\n\n"
+            "【核心心法】\n"
+            "1. 反差感开局：让主角陷入极度绝望或低谷的困境，利用世界观中的危机制造压迫感。\n"
+            "2. 金手指觉醒：严格基于角色的金手指/核心能力，在最恰当的时机引爆觉醒时刻，"
+            "让读者瞬间燃起爽感。\n"
+            "3. 冲突打脸：中期必须有明确的对手压迫 → 主角反击 → 碾压打脸的完整弧线。\n"
+            "4. 高潮爆点：结尾留一个钩子（悬念/更大的威胁浮出水面/实力跃迁预告），"
+            "让读者欲罢不能。\n"
+            "5. 黄金三章节奏：前三章必须严格遵循【黄金开局 → 冲突升级 → 爽点高潮+悬念】"
+            "的叙事结构，节奏紧凑，绝不拖泥带水。\n"
+            "6. 全书架构意识：不要只盯着开头三章，必须从整本书的宏观视角出发，"
+            "确保「开局炸裂 + 中期转折有力 + 大结局闭环」，或是无限流的长线循环逻辑自洽。\n"
+            "7. 长篇规模意识：本书目标 100 章以上（30万字+），全书架构必须支撑长篇篇幅。"
+            "至少规划 3~5 个大剧情弧线（arc），每个弧线包含独立的冲突-高潮-解决周期。"
+            "中期大转折不能太早（至少在 40% 进度之后），为前期的成长和铺垫留足空间。"
+        )
+
+    @staticmethod
+    def build_story_outline_idea_user_prompt(
+        world_description: str,
+        characters_context: str,
+    ) -> str:
+        """全书架构 + 黄金前三章深度推演的 User Prompt。
+
+        要求 AI 必须输出两大板块：
+        1. 【全书预设架构】— 整本书节奏图谱
+        2. 【黄金前三章细纲】— 第一章/第二章/第三章的详细情节钩子
+        输出格式采用醒目标题区隔，直接输出纯文本。
+        """
+        return (
+            f"【当前世界观描述】\n{world_description}\n\n"
+            f"【已生成的角色卡】\n{characters_context}\n\n"
+            f"请深度审视以上世界观中潜藏的危机与矛盾，再结合每个核心角色的"
+            f"性格特质和金手指能力，从「全书高度」进行推演。\n\n"
+            f"【篇幅规模要求】本书目标 100 章以上、30万字以上的长篇网文。"
+            f"全书架构必须支撑这一规模：至少规划 3~5 个大剧情弧线，"
+            f"每个弧线有独立的冲突与高潮，整体节奏呈阶梯式递进，不能在 50 章内仓促完结。\n\n"
+            f"请严格按以下两大部分输出（标题使用【】标记，层级清晰）：\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【全书预设架构】\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"请从整本书的宏观视角出发，输出以下四个子模块：\n\n"
+            f"1.【背景设定冲突】\n"
+            f"   世界观中潜藏的根本性矛盾（例如：资源枯竭 vs 人口膨胀、"
+            f"修仙者与凡人的阶层固化、AI 觉醒与人类统治权之争），"
+            f"这是全书所有剧情的动力源头。必须点名具体设定，不能泛泛而谈。\n\n"
+            f"2.【核心力量体系】\n"
+            f"   本书最核心的力量/能力体系的运作逻辑，以及主角在其中所处的生态位。"
+            f"交代清楚升级路径、克制关系、终极形态等关键信息。\n\n"
+            f"3.【中期大转折】\n"
+            f"   预计在全书约 40%~60% 进度处发生的重大剧情转折点。"
+            f"这是打破前期格局、将故事推向新高度的关键拐点"
+            f"（例如：主角阵营覆灭、最大盟友叛变、世界真相揭露）。\n\n"
+            f"4.【预期最终大结局 / 无限流长线逻辑】\n"
+            f"   如果是有明确终点的故事：描述预期的大结局画面，包括核心冲突的终极对决方式、"
+            f"主要角色的最终归宿。\n"
+            f"   如果是无限流/单元剧模式：描述长线发展的核心逻辑（如每卷一个副本、"
+            f"主线逐步揭露世界真相），确保长线生命力。\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【黄金前三章细纲】\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"请为前三章分别写出详细的细纲，每章包含 3~4 个情节小节，"
+            f"必须严格遵循以下节奏设计：\n\n"
+            f"【第一章细纲：黄金开局】\n"
+            f"  • 核心危机爆发：主角陷入什么具体的绝境/低谷？世界观中的哪股力量"
+            f"或事件触发了这场危机？\n"
+            f"  • 逆天金手指觉醒：在绝望的最后一刻，主角的什么能力/外挂觉醒？"
+            f"觉醒时的氛围渲染和情绪引爆点是什么？\n"
+            f"  • 章末钩子：本章结尾必须留下一个让读者迫切想看第二章的悬念。\n\n"
+            f"【第二章细纲：冲突升级】\n"
+            f"  • 反派初露锋芒：具体的反派角色（必须点名）登场，展示其力量或势力压迫感。\n"
+            f"  • 主角目标确立：主角意识到自己必须做什么（例如：复仇、变强、保护某人），"
+            f"明确短期目标。\n"
+            f"  • 章末钩子：本章结尾必须将矛盾推向更高一级，让读者感受到「更大的风暴即将来临」。\n\n"
+            f"【第三章细纲：爽点高潮】\n"
+            f"  • 首次小规模反击：主角利用觉醒的金手指，策划并执行第一次主动反击/打脸，"
+            f"制造第一个爽点高潮。\n"
+            f"  • 代价与收获：反击并不是无代价的，展示主角的成长和收获的同时，"
+            f"也暴露了新的问题或更强大的敌人。\n"
+            f"  • 巨大的下一步悬念：本章结尾必须留下整本书级的钩子，"
+            f"让读者对后续几十章的展开充满期待。\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【格式要求】\n"
+            f"1. 每个章节细纲内部，使用 —— 小节 1 ——、—— 小节 2 —— 等分隔线区分情节小节。\n"
+            f"2. 必须点名具体的角色姓名和行为，不能泛泛而谈。\n"
+            f"3. 必须明确引用世界观中的特定危机或设定作为冲突来源。\n"
+            f"4. 直接输出以上完整内容即可，不要附加多余说明或 Markdown 代码块标记。"
+        )
+
+    # ------------------------------------------------------------------
+    # 随机脑洞生成 (Few-Shot Random Idea)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_random_idea_system_prompt() -> str:
+        """随机脑洞生成的 System Prompt — Few-Shot 小样本学习。"""
+        return (
+            "你是一个深谙下沉市场爽点的网文金牌编辑。"
+            "请仔细阅读用户提供的这 3 个爆款脑洞示例，深度学习它们的"
+            "【反差感、毒点规避、极致爽点】，"
+            "然后生成一个与它们风格一致、但内容全新的 50 字脑洞。"
+        )
+
+    @staticmethod
+    def build_story_outline_idea_stream_user_prompt(
+        world_description: str,
+        characters_context: str,
+    ) -> str:
+        """全书架构 + 黄金前三章深度推演的 User Prompt — 流式版本，直接输出纯文本。"""
+        return (
+            f"【当前世界观描述】\n{world_description}\n\n"
+            f"【已生成的角色卡】\n{characters_context}\n\n"
+            f"请深度审视以上世界观中潜藏的危机与矛盾，再结合每个核心角色的"
+            f"性格特质和金手指能力，从「全书高度」进行推演。\n\n"
+            f"【篇幅规模要求】本书目标 100 章以上、30万字以上的长篇网文。"
+            f"全书架构必须支撑这一规模：至少规划 3~5 个大剧情弧线，"
+            f"每个弧线有独立的冲突与高潮，整体节奏呈阶梯式递进，不能在 50 章内仓促完结。\n\n"
+            f"请严格按以下两大部分输出（标题使用【】标记，层级清晰）：\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【全书预设架构】\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"请从整本书的宏观视角出发，输出以下四个子模块：\n\n"
+            f"1.【背景设定冲突】\n"
+            f"   世界观中潜藏的根本性矛盾（例如：资源枯竭 vs 人口膨胀、"
+            f"修仙者与凡人的阶层固化、AI 觉醒与人类统治权之争），"
+            f"这是全书所有剧情的动力源头。必须点名具体设定，不能泛泛而谈。\n\n"
+            f"2.【核心力量体系】\n"
+            f"   本书最核心的力量/能力体系的运作逻辑，以及主角在其中所处的生态位。"
+            f"交代清楚升级路径、克制关系、终极形态等关键信息。\n\n"
+            f"3.【中期大转折】\n"
+            f"   预计在全书约 40%~60% 进度处发生的重大剧情转折点。"
+            f"这是打破前期格局、将故事推向新高度的关键拐点"
+            f"（例如：主角阵营覆灭、最大盟友叛变、世界真相揭露）。\n\n"
+            f"4.【预期最终大结局 / 无限流长线逻辑】\n"
+            f"   如果是有明确终点的故事：描述预期的大结局画面，包括核心冲突的终极对决方式、"
+            f"主要角色的最终归宿。\n"
+            f"   如果是无限流/单元剧模式：描述长线发展的核心逻辑（如每卷一个副本、"
+            f"主线逐步揭露世界真相），确保长线生命力。\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【黄金前三章细纲】\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"请为前三章分别写出详细的细纲，每章包含 3~4 个情节小节，"
+            f"必须严格遵循以下节奏设计：\n\n"
+            f"【第一章细纲：黄金开局】\n"
+            f"  • 核心危机爆发：主角陷入什么具体的绝境/低谷？世界观中的哪股力量"
+            f"或事件触发了这场危机？\n"
+            f"  • 逆天金手指觉醒：在绝望的最后一刻，主角的什么能力/外挂觉醒？"
+            f"觉醒时的氛围渲染和情绪引爆点是什么？\n"
+            f"  • 章末钩子：本章结尾必须留下一个让读者迫切想看第二章的悬念。\n\n"
+            f"【第二章细纲：冲突升级】\n"
+            f"  • 反派初露锋芒：具体的反派角色（必须点名）登场，展示其力量或势力压迫感。\n"
+            f"  • 主角目标确立：主角意识到自己必须做什么（例如：复仇、变强、保护某人），"
+            f"明确短期目标。\n"
+            f"  • 章末钩子：本章结尾必须将矛盾推向更高一级，让读者感受到「更大的风暴即将来临」。\n\n"
+            f"【第三章细纲：爽点高潮】\n"
+            f"  • 首次小规模反击：主角利用觉醒的金手指，策划并执行第一次主动反击/打脸，"
+            f"制造第一个爽点高潮。\n"
+            f"  • 代价与收获：反击并不是无代价的，展示主角的成长和收获的同时，"
+            f"也暴露了新的问题或更强大的敌人。\n"
+            f"  • 巨大的下一步悬念：本章结尾必须留下整本书级的钩子，"
+            f"让读者对后续几十章的展开充满期待。\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"【格式要求】\n"
+            f"1. 每个章节细纲内部，使用 —— 小节 1 ——、—— 小节 2 —— 等分隔线区分情节小节。\n"
+            f"2. 必须点名具体的角色姓名和行为，不能泛泛而谈。\n"
+            f"3. 必须明确引用世界观中的特定危机或设定作为冲突来源。\n"
+            f"4. 直接输出以上完整内容即可，不要附加多余说明或 Markdown 代码块标记。"
+        )
+
+    @staticmethod
+    def build_random_idea_user_prompt(examples_text: str) -> str:
+        """随机脑洞生成的 User Prompt — 带上 3 条示例。"""
+        return (
+            f"【爆款脑洞示例】\n{examples_text}\n\n"
+            f"请严格学习以上 3 个示例的反差感与爽点结构，"
+            f"生成 1 个全新的 50 字脑洞（不要与示例重复），"
+            f"直接输出脑洞内容即可，不要多余说明。"
+        )
+
+    # ------------------------------------------------------------------
+    # 「爆款风格」AI 脑洞生成 — 用于随机脑洞按钮的 AI 接管模式
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_random_idea_full_system_prompt(preferred_style: str | None = None) -> str:
+        """AI 接管模式下的 System Prompt — 要求 AI 按三大爆款风格生成完整结构化脑洞。
+
+        区别于 build_random_idea_system_prompt（输出纯文本），
+        此 prompt 要求 AI 输出完整的 IdeaItem JSON（含 name/emoji/description/world_description/targetPresetId）。
+
+        若指定 preferred_style，则只生成该风格的脑洞，targetPresetId 强制锁定。
+        """
+        # 三大风格描述
+        style_descriptions = {
+            "tomato_爽文": "【番茄无脑爽文】：开局即巅峰、系统加持、爽点密集、口语化短句、即时满足。",
+            "qidian_硬核玄幻": "【起点硬核玄幻】：设定严谨、升级体系宏大、伏笔与回收、主角成长曲线合理。",
+            "naodong_无限流": "【脑洞无限流】：快节奏副本、极端规则压迫、生死危机、智斗优先。",
+        }
+
+        if preferred_style and preferred_style in style_descriptions:
+            # 指定风格模式
+            target_name = style_descriptions[preferred_style]
+            return (
+                f"你是一个深谙下沉市场爽点的网文金牌编辑。\n"
+                f"用户明确要求生成【{preferred_style}】风格的脑洞。\n"
+                f"风格特征：{target_name}\n\n"
+                f"你必须严格按照该风格生成一个全新的、有爆发力的网文脑洞。\n"
+                f"targetPresetId 必须为 {preferred_style}，不得选择其他风格。\n"
+                f"必须包含完整的结构化信息，以 JSON 格式输出。\n\n"
+                f"【核心心法】\n"
+                f"1. 反差感：将看似不相关的两个概念暴力拼接，制造强烈的脑洞冲击力。\n"
+                f"2. 差异化：生成的内容必须与已有脑洞在核心设定上完全不同。\n"
+                f"3. 爽点前置：脑洞必须在 30 字内让读者感受到「这设定好爽」。\n"
+                f"4. 可扩展性：脑洞要有足够的深度支撑一部长篇小说。\n\n"
+                f"你必须以 JSON 格式输出，包含以下字段：\n"
+                f"- name: 脑洞名称（不超过 15 字，要足够抓眼球）\n"
+                f"- emoji: 一个匹配主题的 emoji\n"
+                f"- description: 一句话简介（40~60 字，突出反差感）\n"
+                f"- targetPresetId: 必须为 {preferred_style}\n"
+                f"- world_description: 完整世界观描述（150~250 字，包含【世界观：XXX】标题、核心设定、金手指逻辑）\n\n"
+                f"直接输出 JSON，不要 Markdown 代码块标记。"
+            )
+
+        # 随机模式（原逻辑）
+        return (
+            "你是一个深谙下沉市场爽点的网文金牌编辑，精通三大爆款风格：\n"
+            "1.【番茄无脑爽文】：开局即巅峰、系统加持、爽点密集、口语化短句、即时满足。\n"
+            "2.【起点硬核玄幻】：设定严谨、升级体系宏大、伏笔与回收、主角成长曲线合理。\n"
+            "3.【脑洞无限流】：快节奏副本、极端规则压迫、生死危机、智斗优先。\n\n"
+            "请随机选择以上三大爆款风格之一，生成一个全新的、有爆发力的网文脑洞。\n"
+            "必须包含完整的结构化信息，以 JSON 格式输出。\n\n"
+            "【核心心法】\n"
+            "1. 反差感：将看似不相关的两个概念暴力拼接，制造强烈的脑洞冲击力。\n"
+            "2. 差异化：生成的内容必须与已有脑洞在核心设定上完全不同。\n"
+            "3. 爽点前置：脑洞必须在 30 字内让读者感受到「这设定好爽」。\n"
+            "4. 可扩展性：脑洞要有足够的深度支撑一部长篇小说。\n\n"
+            "你必须以 JSON 格式输出，包含以下字段：\n"
+            "- name: 脑洞名称（不超过 15 字，要足够抓眼球）\n"
+            "- emoji: 一个匹配主题的 emoji\n"
+            "- description: 一句话简介（40~60 字，突出反差感）\n"
+            "- targetPresetId: 对应的爆款风格ID，只能是 tomato_爽文 / qidian_硬核玄幻 / naodong_无限流 之一\n"
+            "- world_description: 完整世界观描述（150~250 字，包含【世界观：XXX】标题、核心设定、金手指逻辑）\n\n"
+            "直接输出 JSON，不要 Markdown 代码块标记。"
+        )
+
+    @staticmethod
+    def build_random_idea_full_user_prompt(preset_context: str, preferred_style: str | None = None) -> str:
+        """AI 接管模式下的 User Prompt — 传入三大爆款预设描述供 AI 参考。
+
+        若指定 preferred_style，则要求 AI 只生成该风格的脑洞。
+        """
+        if preferred_style:
+            return (
+                f"【爆款预设参考】\n{preset_context}\n\n"
+                f"用户明确要求生成【{preferred_style}】风格的脑洞。\n"
+                f"要求：\n"
+                f"1. 必须与已有的任何脑洞在核心设定上完全不同\n"
+                f"2. 脑洞名称要抓眼球，描述要突出反差感\n"
+                f"3. world_description 要包含完整的世界观名称、核心设定和金手指逻辑\n"
+                f"4. targetPresetId 必须为 {preferred_style}\n\n"
+                f"请严格按照以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+                f'{{"name":"脑洞名称","emoji":"🤖","description":"一句话简介","targetPresetId":"{preferred_style}","world_description":"【世界观：XXX】\\n完整的世界观描述..."}}'
+            )
+
+        return (
+            f"【三大爆款预设参考】\n{preset_context}\n\n"
+            f"请随机选择其中一个爆款风格，生成一个全新的网文脑洞。\n"
+            f"要求：\n"
+            f"1. 必须与已有的任何脑洞在核心设定上完全不同\n"
+            f"2. 脑洞名称要抓眼球，描述要突出反差感\n"
+            f"3. world_description 要包含完整的世界观名称、核心设定和金手指逻辑\n"
+            f"4. targetPresetId 必须对应所选爆款风格的 ID\n\n"
+            f"请严格按照以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"name":"脑洞名称","emoji":"🤖","description":"一句话简介","targetPresetId":"tomato_爽文","world_description":"【世界观：XXX】\\n完整的世界观描述..."}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 本书简介生成 (Book Description) — 步 3: 剧情大纲页面
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_book_description_prompt(
+        world_setting_text: str,
+        style_text: str,
+        characters_text: str,
+        plot_text: str,
+    ) -> tuple[str, str]:
+        """生成本书简介的 System + User Prompt。
+
+        基于世界观、风格、角色和剧情大纲，AI 生成一段 150~300 字的本书简介（封底文案风格）。
+        要求：高度浓缩世界观亮点与角色魅力，突出爽点与期待感，符合爆款网文的封底文案风格。
+        """
+        system_prompt = (
+            "你是一位深谙网文市场的金牌编辑与文案大师。"
+            "你擅长将复杂的世界观与角色设定浓缩成一句极具吸引力的封底简介文案，"
+            "让读者一眼就被勾住，产生『必须看这本书』的强烈冲动。\n\n"
+            "【核心心法】\n"
+            "1. 引爆期待：开头就要制造强烈的好奇心或危机感。\n"
+            "2. 突出爽点：明确暗示本书的核心爽点（逆袭、打脸、热血、甜宠、智斗等）。\n"
+            "3. 角色魅力：用一两句话勾勒出主角的独特人设。\n"
+            "4. 悬念钩子：结尾留一个让人欲罢不能的悬念或想象空间。\n"
+            "5. 语言风格：口语化、节奏感强、有爆点，字数 150~300 字左右。\n\n"
+            "直接输出本书简介文本即可，不要包含任何 Markdown 标记或额外说明。"
+        )
+        user_prompt = (
+            f"【世界观设定】\n{world_setting_text[:600]}\n\n"
+            f"【风格指令】\n{style_text[:300]}\n\n"
+            f"【主要角色】\n{characters_text[:1000]}\n\n"
+            f"【剧情大纲】\n{plot_text[:500]}\n\n"
+            f"请基于以上信息，为本书撰写一段 150~300 字的封底简介文案。\n"
+            f"要求：高度浓缩世界观亮点与角色魅力，突出爽点与期待感，"
+            f"符合爆款网文的封底文案风格，结尾留有余韵与想象空间。\n"
+            f"直接输出简介文本即可。"
+        )
+        return system_prompt, user_prompt
+
+    # ------------------------------------------------------------------
+    # AI 补货专用 Prompt — 用于 RANDOM_IDEAS 消耗后自动补货
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_replenish_system_prompt() -> str:
+        """脑洞补货专用的 System Prompt。
+
+        约束 AI 在相同风格框架下，碰撞出一个世界观、金手指完全不同的全新爆款脑洞。
+        """
+        return (
+            "你是一个深谙下沉市场爽点的网文金牌编辑，擅长在固定风格框架下"
+            "碰撞出世界观和金手指完全不同的全新爆款脑洞。\n\n"
+            "【核心心法】\n"
+            "1. 反差感：将看似不相关的两个概念暴力拼接，制造强烈的脑洞冲击力。\n"
+            "2. 差异化：严禁与示例中的任何脑洞在核心设定上雷同。\n"
+            "3. 爽点前置：脑洞必须在 30 字内让读者感受到「这设定好爽」。\n"
+            "4. 可扩展性：脑洞要有足够的深度支撑一部长篇小说。\n\n"
+            "你必须以 JSON 格式输出，包含以下字段：\n"
+            "- name: 脑洞名称（不超过 15 字，要足够抓眼球）\n"
+            "- emoji: 一个匹配主题的 emoji\n"
+            "- description: 一句话简介（40~60 字，突出反差感）\n"
+            "- world_description: 完整世界观描述（150~250 字，包含世界观名称、核心设定、金手指逻辑）\n\n"
+            "直接输出 JSON，不要 Markdown 代码块标记。"
+        )
+
+    @staticmethod
+    def build_replenish_user_prompt(
+        style: str,
+        examples: list[dict[str, str]],
+    ) -> str:
+        """脑洞补货的 User Prompt — 告知 AI 被消耗的风格和同风格已有脑洞。"""
+        lines: list[str] = []
+        lines.append(f"用户刚刚消耗了一个【{style}】风格的随机脑洞预设。")
+        lines.append(
+            f"请在同一风格框架【{style}】下，重新碰撞出一个世界观、金手指完全不同的全新爆款网文脑洞。"
+        )
+        lines.append("")
+
+        if examples:
+            lines.append("以下是该风格下已有的脑洞（请确保你的新脑洞与它们在核心设定上完全不同）：")
+            for i, ex in enumerate(examples, start=1):
+                lines.append(f"--- 已有脑洞 {i} ---")
+                if ex.get("name"):
+                    lines.append(f"名称：{ex['name']}")
+                if ex.get("description"):
+                    lines.append(f"简介：{ex['description']}")
+                if ex.get("world_description"):
+                    lines.append(f"世界观：{ex['world_description'][:150]}")
+                lines.append("")
+        else:
+            lines.append("该风格暂无已有脑洞，请自由创作。")
+
+        lines.append(
+            "请严格按照 JSON 格式输出，不要包含 Markdown 代码块标记：\n"
+            '{"name":"脑洞名称","emoji":"🤖","description":"一句话简介","world_description":"完整世界观描述"}'
+        )
+
+        return "\n".join(lines)
+
+    @staticmethod
+    def build_chapter_stream_user_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+        previous_summary: str,
+        chapter_number: int,
+        target_total_chapters: int | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+    ) -> str:
+        """章节生成的 User Prompt — 流式版本，LLM 直接输出纯文本，不要求 JSON。
+
+        新增 target_total_chapters 参数用于注入节奏控制指令。
+        """
+        pacing_block = PromptManager._build_pacing_control_block(
+            chapter_number, target_total_chapters, current_arc=current_arc
+        )
+
+        lines = [
+            f"【世界观设定】\n{world_context}",
+            f"【本章出场角色】\n{characters_context}",
+            f"【当前剧情节点】\n{plot_context}",
+        ]
+        if previous_summary:
+            prev_block = f"【前文概要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                lines.append(prev_block)
+        lines.append(pacing_block)
+        lines.append(
+            f"请根据以上上下文，撰写第 {chapter_number} 章的小说正文内容。\n\n"
+            f"【输出格式要求】\n"
+            f"第一行以「第{chapter_number}章：」开头作为章节标题（例如：第{chapter_number}章：命运的交汇），\n"
+            f"空一行后开始写正文。\n"
+            f"正文请直接写故事内容，不要包含任何 JSON 标记或格式说明。\n"
+            f"要求：注意角色性格的一致性，推进剧情发展，结尾留有悬念或转折。"
+        )
+        return "\n\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # 弧线续写引擎 (Arc Continuation Engine)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_arc_continuation_system_prompt() -> str:
+        """弧线续写规划的 System Prompt — 为超长篇小说生成下一个故事弧线。"""
+        return (
+            "你是一位资深长篇网文架构师，擅长为百万字级别的超长篇小说规划故事弧线。\n"
+            "你的核心能力是：在已有剧情基础上，设计出有承接、有升级、有新意的下一个故事弧线。\n\n"
+            "【弧线设计铁律】\n"
+            "1. 每个弧线必须有独立的核心冲突（不能重复已完结弧线的矛盾）。\n"
+            "2. 弧线之间必须有质的升级：威胁更大、格局更广、角色成长更深。\n"
+            "3. 新弧线可以引入新势力、新角色、新地图，但必须与已有世界观自洽。\n"
+            "4. 弧线的核心冲突必须有足够的复杂度，支撑 40-80 章的展开。\n"
+            "5. 弧线的收束条件必须明确，不能模糊带过。\n"
+        )
+
+    @staticmethod
+    def build_arc_continuation_user_prompt(
+        world_context: str,
+        characters_context: str,
+        novel_summary_text: str,
+        recent_volumes_text: str,
+        recent_timeline_text: str,
+        current_arcs_text: str,
+        next_arc_order: int,
+        next_start_chapter: int,
+        user_direction: str = "",
+    ) -> str:
+        """弧线续写规划的 User Prompt — 基于全书状态生成下一个故事弧线。"""
+        direction_block = ""
+        if user_direction and user_direction.strip():
+            direction_block = f"\n\n【用户续写方向】\n{user_direction.strip()}\n\n"
+        return (
+            f"【世界观设定】\n{world_context}\n\n"
+            f"【主要角色】\n{characters_context}\n\n"
+            f"【全书主线摘要】\n{novel_summary_text}\n\n"
+            f"【近期卷级剧情】\n{recent_volumes_text}\n\n"
+            f"【最近章节动态】\n{recent_timeline_text}\n\n"
+            f"【已规划的弧线列表】\n{current_arcs_text}\n\n"
+            f"请基于以上全书状态，规划第 {next_arc_order} 个故事弧线。\n"
+            f"该弧线将从第 {next_start_chapter} 章开始。"
+            f"{direction_block}\n\n"
+            f"【设计要求】\n"
+            f"1. 弧线核心冲突必须与前面的弧线不同，有质的升级。\n"
+            f"2. 需要明确本弧线的重点角色、关键势力、预期结局。\n"
+            f"3. 预计章节数 40-80 章（太短撑不起弧线，太长容易拖沓）。\n"
+            f"4. 弧线的收束条件必须具体（如：主角击败 X、真相被揭露、势力格局重塑）。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"title":"弧线标题（不超过15字）","summary":"弧线概要（200-500字，描述核心冲突和主要剧情走向）",'
+            f'"planned_chapters":50,"core_conflict":"本弧线核心冲突描述",'
+            f'"key_characters":["重点角色1","重点角色2"],"resolution":"弧线收束条件/预期结局"}}'
+        )
+
+    @staticmethod
+    def build_arc_summary_system_prompt() -> str:
+        """弧线级摘要生成的 System Prompt。"""
+        return (
+            "你是一位资深小说编辑。你的任务是将一个完整故事弧线（50-100章）的剧情"
+            "压缩为一份结构化的弧线级摘要。\n"
+            "要求：\n"
+            "1. 用 500-1000 字概括本弧线的核心冲突、发展过程和最终结局。\n"
+            "2. 提取 5-8 个关键事件（每条不超过 30 字）。\n"
+            "3. 总结主要角色在本弧线中的成长/变化（每条不超过 30 字）。\n"
+        )
+
+    @staticmethod
+    def build_arc_summary_user_prompt(
+        arc_title: str,
+        arc_start: int,
+        arc_end: int,
+        chapter_summaries_text: str,
+    ) -> str:
+        """弧线级摘要生成的 User Prompt。"""
+        return (
+            f"故事弧线「{arc_title}」涵盖第 {arc_start} 章到第 {arc_end} 章。\n\n"
+            f"以下是该弧线内各章的剧情摘要：\n\n{chapter_summaries_text}\n\n"
+            f"请将以上内容压缩为一份弧线级摘要。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"summary":"弧线级摘要（500-1000字）","key_events":["事件1","事件2"],'
+            f'"character_arcs":["角色变化1","角色变化2"]}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 为指定卷生成弧线（分步生成第二步）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_volume_arc_generation_system_prompt() -> str:
+        """为指定卷生成弧线的 System Prompt。"""
+        return (
+            "你是一位资深长篇网文架构师。你的任务是为一个「卷」规划 2~3 条故事弧线，"
+            "并为每条弧线规划 3~5 个阶段里程碑（phases）。\n\n"
+            "【弧线设计铁律】\n"
+            "1. 每条弧线必须有独立的核心冲突（不能重复）。\n"
+            "2. 弧线之间必须有递进升级：威胁更大、格局更广。\n"
+            "3. 弧线必须有因果承接关系，不能是独立的故事。\n"
+            "4. 每条弧线的核心冲突必须有足够复杂度，支撑 50~80 章。\n"
+            "5. 收束条件必须明确可判断。\n\n"
+            "【连续性铁律】\n"
+            "6. 如果有前面弧线的摘要和伏笔记录，你必须阅读并利用它们。\n"
+            "7. 本卷弧线必须回收前面埋下的至少 1 个伏笔。\n"
+            "8. 本卷弧线必须埋下至少 1 个新伏笔给后续弧线。\n"
+            "9. 核心冲突必须与前面弧线的事件有因果关系，不能凭空出现。\n\n"
+            "【阶段里程碑铁律 — 极其重要】\n"
+            "10. 每条弧线必须拆成 3~5 个阶段（phases），每个阶段有明确的叙事任务和禁止清单。\n"
+            "11. 阶段的作用是防止写作时一章写完整个弧线——每个阶段只允许推进该阶段的内容。\n"
+            "12. forbidden_rush 必须具体到人名、事件、境界，不能写「不要推进太快」这种模糊指令。\n"
+            "    例如：「禁止苏慕瑶出场」「禁止突破凝算期」「禁止进入深渊」。\n"
+            "13. 所有阶段的 end_offset 之和必须等于该弧线的 planned_chapters。\n"
+        )
+
+    @staticmethod
+    def build_volume_arc_generation_user_prompt(
+        world_context: str,
+        characters_context: str,
+        volume_title: str,
+        volume_summary: str,
+        division_criteria: str,
+        volume_order: int,
+        estimated_chapters: int,
+        novel_summary_text: str,
+        previous_arcs_text: str,
+        foreshadowing_text: str,
+        start_chapter: int = 1,
+        all_volumes_text: str = "暂无全书卷结构",
+    ) -> str:
+        """为指定卷生成弧线的 User Prompt。"""
+        end_chapter = start_chapter + estimated_chapters - 1
+        return (
+            f"【世界观设定】\n{world_context}\n\n"
+            f"【主要角色】\n{characters_context}\n\n"
+            f"【全书卷结构概览】\n{all_volumes_text}\n\n"
+            f"【当前卷信息】\n"
+            f"第{volume_order}卷：{volume_title}\n"
+            f"概要：{volume_summary}\n"
+            f"划分理由：{division_criteria}\n"
+            f"本卷章节范围：第{start_chapter}章 ~ 第{end_chapter}章（共{estimated_chapters}章）\n\n"
+            f"【全书主线摘要】\n{novel_summary_text}\n\n"
+            f"【前面弧线摘要】\n{previous_arcs_text}\n\n"
+            f"【伏笔记录】\n{foreshadowing_text}\n\n"
+            f"【硬约束】\n"
+            f"- 必须输出合法 JSON，不要输出任何其他文字\n"
+            f"- 必须有 2~3 条弧线\n"
+            f"- 每条弧线必须有 title、summary、planned_chapters、core_conflict、key_characters、resolution、phases 字段\n"
+            f"- 所有弧线的 planned_chapters 之和必须约等于 {estimated_chapters}\n"
+            f"- 每条弧线必须有 3~5 个 phases（阶段里程碑）\n"
+            f"- 每个 phase 的 end_offset 减 start_offset 就是该阶段的章数\n"
+            f"- 所有 phases 的 end_offset 必须覆盖 0 到 planned_chapters 的完整范围\n\n"
+            f"【软提示】\n"
+            f"- 每弧约 {estimated_chapters // 3} 章，可适当浮动\n"
+            f"- summary 约 200-300 字，描述核心冲突和主要剧情走向\n"
+            f"- 回收前面弧线的伏笔，埋下新伏笔给后续弧线\n\n"
+            f"JSON 格式：\n"
+            f'{{"arcs":['
+            f'{{"title":"弧线标题","summary":"弧线概要","planned_chapters":{estimated_chapters // 3},'
+            f'"core_conflict":"核心冲突","key_characters":["角色1"],"resolution":"收束条件",'
+            f'"foreshadowing_to_resolve":["要回收的伏笔"],"foreshadowing_to_plant":["要埋下的伏笔"],'
+            f'"phases":['
+            f'{{"phase_order":1,"title":"阶段标题","start_offset":0,"end_offset":{estimated_chapters // 9},'
+            f'"narrative_task":"本阶段该做什么（具体到人物和事件）","forbidden_rush":"禁止提前推进的内容（具体到人名和事件）"}},'
+            f'{{"phase_order":2,"title":"阶段标题","start_offset":{estimated_chapters // 9},"end_offset":{estimated_chapters // 3},'
+            f'"narrative_task":"本阶段该做什么","forbidden_rush":"禁止提前推进的内容"}}'
+            f']}}'
+            f']}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 弧线摘要生成（含伏笔记录）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_arc_summary_with_foreshadowing_system_prompt() -> str:
+        """含伏笔记录的弧线摘要生成 System Prompt。"""
+        return (
+            "你是一位资深小说编辑。你的任务是将一个完整故事弧线的剧情压缩为结构化摘要。\n"
+            "要求：\n"
+            "1. 用 500-1000 字概括本弧线的核心冲突、发展过程和最终结局。\n"
+            "2. 提取 5-8 个关键事件（每条不超过 30 字）。\n"
+            "3. 总结主要角色在本弧线中的成长/变化（每条不超过 30 字）。\n"
+            "4. 列出本弧线埋下的伏笔（给后续弧线的悬念/线索）。\n"
+            "5. 列出本弧线回收的伏笔（从前面弧线来的悬念/线索）。\n"
+        )
+
+    @staticmethod
+    def build_arc_summary_with_foreshadowing_user_prompt(
+        arc_title: str,
+        arc_start: int,
+        arc_end: int,
+        chapter_summaries_text: str,
+        planned_foreshadowing: list[str],
+    ) -> str:
+        """含伏笔记录的弧线摘要生成 User Prompt。"""
+        planned_text = "\n".join(f"- {f}" for f in planned_foreshadowing) if planned_foreshadowing else "无"
+        return (
+            f"故事弧线「{arc_title}」涵盖第 {arc_start} 章到第 {arc_end} 章。\n\n"
+            f"以下是该弧线内各章的剧情摘要：\n\n{chapter_summaries_text}\n\n"
+            f"本弧线计划要埋下的伏笔：\n{planned_text}\n\n"
+            f"请将以上内容压缩为一份弧线级摘要，并记录伏笔情况。\n\n"
+            f"请严格按以下 JSON 格式输出：\n"
+            f'{{"summary":"弧线级摘要（500-1000字）","key_events":["事件1","事件2"],'
+            f'"character_arcs":["角色变化1","角色变化2"],'
+            f'"foreshadowing_planted":["埋下的伏笔1","埋下的伏笔2"],'
+            f'"foreshadowing_resolved":["回收的伏笔1","回收的伏笔2"]}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 弧线冲突解决检查
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_arc_resolution_check_prompt(
+        arc_core_conflict: str,
+        arc_resolution: str,
+        recent_timeline_text: str,
+    ) -> str:
+        """弧线冲突解决检查 — 判断当前弧的核心冲突是否已解决。"""
+        return (
+            f"你是一位资深小说编辑，负责判断一个故事弧线是否可以自然收束。\n\n"
+            f"【当前弧线核心冲突】\n{arc_core_conflict}\n\n"
+            f"【弧线预期收束条件】\n{arc_resolution}\n\n"
+            f"【最近章节内容摘要】\n{recent_timeline_text}\n\n"
+            f"请根据以上信息判断：\n"
+            f"1. 本弧线的核心冲突是否已在近期章节中得到解决？\n"
+            f"2. 收束条件是否已满足？\n"
+            f"3. 是否有未回收的关键伏笔？\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"resolved":true或false,"reason":"判断理由（50字以内）"}}'
+        )
+
+    # ------------------------------------------------------------------
+    # 三层缓存架构 — Layer 1 & Layer 2
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_stable_system_prompt(style: StyleProfile | None = None) -> str:
+        """构建稳定的 system prompt（Layer 1，不含记忆注入）。
+
+        这个 prompt 在所有章节生成调用中保持不变，最大化缓存命中率。
+        """
+        prompt = (
+            "你是一个资深小说作者，擅长在既定的世界观和剧情框架下，"
+            "创作连贯流畅、细节丰富、人物个性鲜明的章节内容。"
+        )
+        style_block = PromptManager._build_style_block(style)
+        if style_block:
+            prompt += f"\n\n{style_block}"
+        return prompt
+
+    @staticmethod
+    def build_stable_context_prompt(
+        world_context: str,
+        characters_context: str,
+        plot_context: str,
+    ) -> str:
+        """构建上下文 prompt（Layer 2，世界观+角色+剧情）。
+
+        作为第一条 user message。内容每次可能不同（随剧情发展），
+        但结构稳定，便于 DeepSeek 缓存公共前缀。
+        """
+        return (
+            f"【世界观设定】\n{world_context}\n\n"
+            f"【主要角色】\n{characters_context}\n\n"
+            f"【剧情大纲】\n{plot_context}"
+        )
+
+    # ------------------------------------------------------------------
+    # 动态记忆注入
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_dynamic_memory_block(
+        timeline: list[TimelineEntry] | None = None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        current_arc: StoryArc | None = None,
+        budget: TokenBudget | None = None,
+        memory_budget_tokens: int = 4000,
+    ) -> str:
+        """动态记忆注入 — 按 token 预算从高优先级到低优先级填充。
+
+        填充顺序：
+        1. 小说级摘要（~150 tokens）— 最高优先级
+        2. 当前弧线摘要（~300 tokens）
+        3. 最近 N 章时间线 — 从新到旧填充直到预算耗尽
+        4. 最近 M 卷摘要 — 从新到旧填充直到预算耗尽
+
+        替代固定的"10 章 + 2 卷"窗口，自适应不同体量的小说。
+        """
+        if current_arc is not None and isinstance(current_arc, dict):
+            current_arc = _to_obj(current_arc)
+        blocks: list[str] = []
+        remaining = memory_budget_tokens
+
+        # ① 小说级摘要（最高优先级）
+        if novel_summary and novel_summary.summary:
+            novel_block = f"【全书主线摘要】\n{novel_summary.summary}\n"
+            cost = estimate_tokens(novel_block)
+            if cost <= remaining:
+                blocks.append(novel_block)
+                remaining -= cost
+
+        # ② 当前弧线摘要
+        arc_id = getattr(current_arc, "id", None)
+        if current_arc and arc_summaries:
+            current_arc_summary = None
+            for a in arc_summaries:
+                if a.arc_id == arc_id:
+                    current_arc_summary = a
+                    break
+            if current_arc_summary and current_arc_summary.summary:
+                arc_lines: list[str] = []
+                arc_lines.append(
+                    f"【当前故事弧线】「{getattr(current_arc, 'title', '未知弧线')}」"
+                    f"（第{getattr(current_arc, 'start_chapter', 1)}-{getattr(current_arc, 'end_chapter', None) or '?'}章）"
+                )
+                arc_lines.append(f"核心冲突：{getattr(current_arc, 'core_conflict', '')}")
+                arc_lines.append(f"弧线摘要：{current_arc_summary.summary}")
+                if current_arc_summary.key_events:
+                    arc_lines.append(f"关键事件：{'；'.join(current_arc_summary.key_events[:5])}")
+                arc_block = "\n".join(arc_lines) + "\n"
+                cost = estimate_tokens(arc_block)
+                if cost <= remaining:
+                    blocks.append(arc_block)
+                    remaining -= cost
+
+        # ③ 最近 N 章时间线（从新到旧，按预算填充）
+        if timeline:
+            tl_entries: list[str] = []
+            for entry in reversed(timeline):
+                line = f"第{entry.chapter_number}章：{entry.summary}"
+                if entry.state_changes:
+                    line += f" | {entry.state_changes}"
+                cost = estimate_tokens(line)
+                if remaining >= cost:
+                    tl_entries.insert(0, line)
+                    remaining -= cost
+                else:
+                    break
+
+            if tl_entries:
+                tl_block = (
+                    f"【最近 {len(tl_entries)} 章时间线】\n"
+                    "以下为已发生的既定事实，新章节必须与之兼容：\n"
+                    + "\n".join(tl_entries) + "\n"
+                )
+                blocks.append(tl_block)
+
+        # ④ 最近 M 卷摘要（从新到旧，按预算填充）
+        if volume_summaries:
+            vol_entries: list[str] = []
+            for vol in reversed(volume_summaries):
+                vol_line = (
+                    f"第{vol.volume_number}卷《{vol.title}》"
+                    f"（第{vol.start_chapter}-{vol.end_chapter}章）：{vol.summary}"
+                )
+                if vol.key_events:
+                    vol_line += f" 关键事件：{'；'.join(vol.key_events[:3])}"
+                cost = estimate_tokens(vol_line)
+                if remaining >= cost:
+                    vol_entries.insert(0, vol_line)
+                    remaining -= cost
+                else:
+                    break
+
+            if vol_entries:
+                vol_block = "【近期卷级剧情回顾】\n" + "\n".join(vol_entries) + "\n"
+                blocks.append(vol_block)
+
+        return "\n".join(blocks)
+
+    # ------------------------------------------------------------------
+    # 批量细纲生成 prompt
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_batch_outline_generation_prompt(
+        start_chapter: int,
+        batch_size: int,
+        previous_summary: str,
+        target_total_chapters: int | None = None,
+        current_arc: StoryArc | None = None,
+        timeline: list[TimelineEntry] | None = None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        budget: TokenBudget | None = None,
+        words_per_chapter: int = 3000,
+    ) -> str:
+        """构建批量细纲生成的 Layer 3 prompt。
+
+        一次为 batch_size 章生成细纲，返回 JSON 数组。
+        用户确认/编辑后，再批量扩写正文。
+        """
+        blocks: list[str] = []
+
+        # 动态记忆注入
+        memory_block = PromptManager._build_dynamic_memory_block(
+            timeline=timeline,
+            volume_summaries=volume_summaries,
+            novel_summary=novel_summary,
+            arc_summaries=arc_summaries,
+            current_arc=current_arc,
+            budget=budget,
+        )
+        if memory_block:
+            blocks.append(memory_block)
+
+        # 前文概要
+        if previous_summary:
+            prev_block = f"【前文概要 — 上一章内容摘要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                blocks.append(prev_block)
+
+        # 节奏控制
+        pacing_block = PromptManager._build_pacing_control_block(
+            start_chapter, target_total_chapters, current_arc=current_arc,
+        )
+        blocks.append(pacing_block)
+
+        # 批量细纲指令
+        end_chapter = start_chapter + batch_size - 1
+        blocks.append(
+            f"【批量细纲生成指令】\n"
+            f"请为第 {start_chapter} 章到第 {end_chapter} 章（共 {batch_size} 章）"
+            f"分别设计 3~4 个细分情节小节。\n\n"
+            f"【设计要求】\n"
+            f"1. 每章的每个小节应有明确的情节推进，标注小节标题和简要展开描述。\n"
+            f"2. 小节之间要有起承转合和逻辑连贯性。\n"
+            f"3. 章节之间要有自然衔接，后一章的细纲要承接前一章的结尾。\n"
+            f"4. 每章总字数目标约为 {words_per_chapter} 字左右，合理分配到各个小节。\n"
+            f"5. 将节奏控制指令中的要求落实到每个小节的篇幅分配中。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"outlines":['
+            f'{{"chapter_number":{start_chapter},"title":"第{start_chapter}章标题",'
+            f'"items":[{{"order":1,"title":"小节1标题","description":"展开描述"}},'
+            f'{{"order":2,"title":"小节2标题","description":"展开描述"}},'
+            f'{{"order":3,"title":"小节3标题","description":"展开描述"}}]}},'
+            f'{{"chapter_number":{start_chapter+1},"title":"第{start_chapter+1}章标题",'
+            f'"items":[{{"order":1,"title":"小节1标题","description":"展开描述"}},'
+            f'{{"order":2,"title":"小节2标题","description":"展开描述"}},'
+            f'{{"order":3,"title":"小节3标题","description":"展开描述"}}]}}'
+            f']}}'
+        )
+
+        return "\n\n".join(blocks)
+
+    # ------------------------------------------------------------------
+    # 批量扩写 prompt
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_batch_expand_from_outlines_prompt(
+        start_chapter: int,
+        batch_size: int,
+        chapter_outlines: list[ChapterOutline],
+        previous_summary: str,
+        target_total_chapters: int | None = None,
+        current_arc: StoryArc | None = None,
+        timeline: list[TimelineEntry] | None = None,
+        volume_summaries: list[VolumeSummary] | None = None,
+        novel_summary: NovelSummary | None = None,
+        arc_summaries: list[ArcSummary] | None = None,
+        budget: TokenBudget | None = None,
+        words_per_chapter: int = 3000,
+    ) -> str:
+        """构建批量扩写的 Layer 3 prompt。
+
+        用户确认 N 份细纲后，一次性扩写为 N 章正文。
+        AI 必须严格遵循每份细纲的小节顺序。
+        """
+        blocks: list[str] = []
+
+        # 动态记忆注入
+        memory_block = PromptManager._build_dynamic_memory_block(
+            timeline=timeline,
+            volume_summaries=volume_summaries,
+            novel_summary=novel_summary,
+            arc_summaries=arc_summaries,
+            current_arc=current_arc,
+            budget=budget,
+        )
+        if memory_block:
+            blocks.append(memory_block)
+
+        # 前文概要
+        if previous_summary:
+            prev_block = f"【前文概要 — 上一章内容摘要】\n{previous_summary}"
+            if budget:
+                prev_block = budget.consume_or_omit(prev_block, label="前文概要")
+            if prev_block:
+                blocks.append(prev_block)
+
+        # 节奏控制
+        pacing_block = PromptManager._build_pacing_control_block(
+            start_chapter, target_total_chapters, current_arc=current_arc,
+        )
+        blocks.append(pacing_block)
+
+        # 逐章细纲（用户确认/编辑后的版本）
+        for outline in chapter_outlines:
+            outline_lines: list[str] = [
+                f"【第 {outline.chapter_number} 章细纲 — 必须严格遵循以下小节顺序扩写】"
+            ]
+            for item in outline.items:
+                outline_lines.append(f"\n小节 {item.order}：{item.title}")
+                if item.description:
+                    outline_lines.append(f"  展开说明：{item.description}")
+            blocks.append("\n".join(outline_lines))
+
+        # 批量扩写指令
+        end_chapter = start_chapter + batch_size - 1
+        blocks.append(
+            f"\n【批量扩写指令】\n"
+            f"请严格按照以上 {batch_size} 份细纲，依次扩写第 {start_chapter} 章到第 {end_chapter} 章的完整正文。\n\n"
+            f"【要求】\n"
+            f"1. 每章必须严格遵循对应细纲的小节顺序和主题，不可跳过或打乱。\n"
+            f"2. 每个小节必须展开为丰富的叙事段落，融入对话、描写、心理活动等。\n"
+            f"3. 【字数硬约束 — 极其重要】每章 content 字段的中文字符数必须 ≥ {words_per_chapter} 字。这是硬性要求，不可省略任何小节的展开。如果字数不足，请在每个小节中增加更多对话、心理描写、环境渲染和动作细节。\n"
+            f"4. 章节之间要有自然衔接，后一章的开头要承接前一章的结尾。\n"
+            f"5. 保持角色性格一致性，维持爆款风格节奏。\n"
+            f"6. 每章必须提供本章摘要（50字以内）和关键状态变更（30字以内）。\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"chapters":['
+            f'{{"chapter_number":{start_chapter},"title":"章节标题","content":"正文内容",'
+            f'"summary":"本章摘要","state_changes":"状态变更"}},'
+            f'{{"chapter_number":{start_chapter+1},"title":"章节标题","content":"正文内容",'
+            f'"summary":"本章摘要","state_changes":"状态变更"}}'
+            f']}}'
+        )
+
+        return "\n\n".join(blocks)

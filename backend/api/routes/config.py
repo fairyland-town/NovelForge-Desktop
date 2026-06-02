@@ -44,6 +44,7 @@ class ConfigUpdate(BaseModel):
     llm_api_key: str | None = None
     llm_base_url: str | None = None
     llm_model_name: str | None = None
+    review_enabled: str | None = None  # "True" / "False"
 
 
 class StorageConfigUpdate(BaseModel):
@@ -98,6 +99,7 @@ def get_config():
         "llm_base_url": env.get("LLM_BASE_URL", ""),
         "llm_model_name": env.get("LLM_MODEL_NAME", ""),
         "llm_mock": env.get("LLM_MOCK", "True"),
+        "review_enabled": env.get("REVIEW_ENABLED", "True"),
     }
 
 
@@ -129,6 +131,24 @@ def update_config(body: ConfigUpdate):
         except Exception:
             pass
     return {"ok": True, "changed": changed}
+
+
+class ReviewToggleUpdate(BaseModel):
+    review_enabled: bool
+
+
+@router.post("/review_toggle")
+def toggle_review(body: ReviewToggleUpdate):
+    """切换章节审核开关。"""
+    env = _read_env()
+    env["REVIEW_ENABLED"] = str(body.review_enabled)
+    _write_env(env)
+    try:
+        from config.settings import settings
+        settings.REVIEW_ENABLED = body.review_enabled
+    except Exception:
+        pass
+    return {"ok": True, "review_enabled": body.review_enabled}
 
 
 # ── 存储路径配置 ─────────────────────────────────

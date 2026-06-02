@@ -8,7 +8,7 @@ export function getApiBase(): string {
   if (import.meta.env.DEV) {
     return ''
   }
-  const port = import.meta.env.VITE_TAURI_BACKEND_PORT ?? '8000'
+  const port = import.meta.env.VITE_TAURI_BACKEND_PORT ?? '8099'
   return `http://127.0.0.1:${port}`
 }
 

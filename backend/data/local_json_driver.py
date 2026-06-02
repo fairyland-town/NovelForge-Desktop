@@ -12,6 +12,7 @@
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -212,6 +213,72 @@ class LocalJsonDriver(StorageDriver):
         """获取单章文件路径。"""
         return LocalJsonDriver._chapters_dir(workspace, novel_title) / f"chapter_{chapter_number:04d}.json"
 
+    # ── TXT 自动导出（每章生成后自动导出可阅读的 txt 文件） ──
+
+    @staticmethod
+    def _txt_dir(workspace: str, novel_title: str = "") -> Path:
+        """获取 txt 导出目录：{storage_root}/{workspace}/{novel_title}/txt/"""
+        return _novel_dir(workspace, novel_title) / "txt"
+
+    @staticmethod
+    def _sanitize_filename(name: str) -> str:
+        """清理文件名中的非法字符（Windows / macOS / Linux 兼容）。"""
+        # 移除 Windows 和 Unix 文件名中不允许的字符
+        cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', '', name)
+        # 去除首尾空格和点
+        cleaned = cleaned.strip(' .')
+        # 截断过长的文件名（保留 80 字符，防止路径超长）
+        if len(cleaned) > 80:
+            cleaned = cleaned[:80].rstrip()
+        return cleaned or "未命名"
+
+    def _export_txt(self, chapter_number: int, data: dict[str, Any], workspace: str, novel_title: str) -> None:
+        """将章节正文导出为 txt 文件，方便直接阅读。"""
+        content = data.get("content", "")
+        if not content:
+            return  # 无正文，跳过
+
+        txt_dir = self._txt_dir(workspace, novel_title)
+        txt_dir.mkdir(parents=True, exist_ok=True)
+
+        title = data.get("title", "")
+        # 文件名：第0001章_标题.txt
+        safe_title = self._sanitize_filename(title)
+        filename = f"第{chapter_number:04d}章_{safe_title}.txt"
+        txt_path = txt_dir / filename
+
+        # 文件内容：章节标题 + 空行 + 正文
+        header = f"第{chapter_number}章 {title}" if title else f"第{chapter_number}章"
+        txt_content = f"{header}\n\n{content}"
+
+        # 原子写入（先写 tmp 再 rename，防止写入中断产生残文件）
+        tmp_path = txt_path.with_suffix('.txt.tmp')
+        try:
+            tmp_path.write_text(txt_content, encoding='utf-8')
+            os.replace(str(tmp_path), str(txt_path))
+            logger.info("TXT 导出成功: %s", txt_path)
+        except OSError as exc:
+            logger.warning("TXT 导出失败: %s", exc)
+            # 清理可能残留的 tmp 文件
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _delete_txt(self, chapter_number: int, workspace: str, novel_title: str) -> None:
+        """删除章节对应的 txt 导出文件（匹配章节号前缀）。"""
+        txt_dir = self._txt_dir(workspace, novel_title)
+        if not txt_dir.exists():
+            return
+        prefix = f"第{chapter_number:04d}章_"
+        for f in txt_dir.iterdir():
+            if f.name.startswith(prefix) and f.suffix == '.txt':
+                try:
+                    f.unlink()
+                    logger.info("TXT 已删除: %s", f)
+                except OSError as exc:
+                    logger.warning("TXT 删除失败: %s", exc)
+
     @staticmethod
     def _index_path(workspace: str, novel_title: str = "") -> Path:
         """获取章节索引文件路径。"""
@@ -268,7 +335,7 @@ class LocalJsonDriver(StorageDriver):
         return {k: v for k, v in data.items() if k != "content"}
 
     def save_chapter(self, chapter_number: int, data: dict[str, Any], workspace: str = "", novel_title: str = "") -> None:
-        """保存单章正文到独立文件，并同步更新索引缓存。"""
+        """保存单章正文到独立文件，并同步更新索引缓存 + 自动导出 txt。"""
         path = self._chapter_path(workspace, chapter_number, novel_title)
         path.parent.mkdir(parents=True, exist_ok=True)
         existing = self._atomic_read(path)
@@ -277,6 +344,11 @@ class LocalJsonDriver(StorageDriver):
         self._atomic_write(path, wrapped)
         # 同步更新索引
         self._update_index_entry(chapter_number, self._extract_meta(data), workspace, novel_title)
+        # 自动导出 txt（方便直接阅读）
+        try:
+            self._export_txt(chapter_number, data, workspace, novel_title)
+        except Exception as exc:
+            logger.warning("TXT 自动导出异常（不影响主流程）: %s", exc)
 
     def load_chapter(self, chapter_number: int, workspace: str = "", novel_title: str = "") -> dict[str, Any] | None:
         """加载单章正文。"""
@@ -287,12 +359,17 @@ class LocalJsonDriver(StorageDriver):
         return self._extract_data(wrapped)
 
     def delete_chapter(self, chapter_number: int, workspace: str = "", novel_title: str = "") -> None:
-        """删除单章正文文件，并同步更新索引缓存。"""
+        """删除单章正文文件，并同步更新索引缓存 + 删除对应 txt。"""
         path = self._chapter_path(workspace, chapter_number, novel_title)
         if path.exists():
             path.unlink()
             logger.info("已删除章节文件: %s", path)
         self._remove_index_entry(chapter_number, workspace, novel_title)
+        # 同步删除 txt 导出文件
+        try:
+            self._delete_txt(chapter_number, workspace, novel_title)
+        except Exception as exc:
+            logger.warning("TXT 删除异常（不影响主流程）: %s", exc)
 
     def list_chapters(self, workspace: str = "", novel_title: str = "") -> list[dict[str, Any]]:
         """获取所有章节的元数据列表（不含 content）。

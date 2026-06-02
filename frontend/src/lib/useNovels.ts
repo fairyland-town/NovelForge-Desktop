@@ -1,5 +1,5 @@
-import { useState, useCallback } from 'react'
-import { deleteWorkspaceBackend } from '../services/api'
+import { useState, useCallback, useEffect } from 'react'
+import { deleteWorkspaceBackend, fetchWorkspaces } from '../services/api'
 
 export interface NovelProject {
   id: string
@@ -67,12 +67,51 @@ export function setActiveProjectId(id: string) {
   localStorage.setItem(ACTIVE_KEY, id)
 }
 
+/** 同步后端工作区到前端项目列表 — 自动发现新导入的小说。 */
+async function syncBackendWorkspaces(): Promise<number> {
+  try {
+    const workspaces = await fetchWorkspaces()
+    if (!workspaces.length) return 0
+
+    const local = loadProjects()
+    const localIds = new Set(local.map(p => p.id))
+    const deletedIds = getDeletedProjectIds()
+    const now = new Date().toISOString()
+
+    let added = 0
+    for (const ws of workspaces) {
+      if (localIds.has(ws.passkey) || deletedIds.has(ws.passkey)) continue
+      local.push({
+        id: ws.passkey,
+        name: ws.novel_title || ws.passkey,
+        createdAt: now,
+        updatedAt: now,
+        genre: ws.genre || undefined,
+        chapterCount: ws.chapters || undefined,
+      })
+      added++
+    }
+
+    if (added > 0) saveProjects(local)
+    return added
+  } catch {
+    return 0
+  }
+}
+
 export function useNovels() {
   const [projects, setProjects] = useState<NovelProject[]>(loadProjects)
   const [activeId, setActiveIdState] = useState<string>(getActiveProjectId)
 
   const refresh = useCallback(() => {
     setProjects(loadProjects())
+  }, [])
+
+  // 启动时自动同步后端工作区到前端项目列表
+  useEffect(() => {
+    syncBackendWorkspaces().then((added) => {
+      if (added > 0) setProjects(loadProjects())
+    })
   }, [])
 
   const createProject = useCallback((name: string): NovelProject => {

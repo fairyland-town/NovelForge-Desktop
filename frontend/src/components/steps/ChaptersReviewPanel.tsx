@@ -13,8 +13,8 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useGenerationStore } from '../../stores/generationStore'
-import { deleteChapterApi } from '../../services/api'
+import { useGenerationStore, restoreChapterBackup } from '../../stores/generationStore'
+import { deleteChapterApi, fetchChapterContent } from '../../services/api'
 import type { Chapter } from '../../types'
 
 interface ChaptersReviewPanelProps {
@@ -261,10 +261,15 @@ function ChapterCard({ chapter }: { chapter: Chapter }) {
     setExpanded(true)
     // 如果已有 content 或已加载过，直接显示
     if (chapter.content || loadedContent !== null) return
-    // 从后端按需加载正文
+    // 优先从 localStorage 备份恢复（防止异步保存未完成时丢失）
+    const backup = restoreChapterBackup(chapter.chapter_number)
+    if (backup && backup.content) {
+      setLoadedContent(backup.content)
+      return
+    }
+    // 备份不存在，从后端按需加载正文
     setLoading(true)
     try {
-      const { fetchChapterContent } = await import('../../services/api')
       const data = await fetchChapterContent(chapter.chapter_number)
       if (data) {
         setLoadedContent((data as Record<string, unknown>).content as string || '')
@@ -296,9 +301,12 @@ function ChapterCard({ chapter }: { chapter: Chapter }) {
   return (
     <div className="bg-white dark:bg-[#2C2C2E]/60 backdrop-blur-sm rounded-xl shadow-sm border border-white/70 hover:shadow-md transition-all w-full md:shrink-0 md:w-64 md:snap-start">
       {/* 点击展开/折叠 */}
-      <button
-        className="w-full text-left p-3 focus:outline-none"
+      <div
+        role="button"
+        tabIndex={0}
+        className="w-full text-left p-3 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-t-xl"
         onClick={handleToggle}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleToggle() } }}
       >
         {/* 章序号 + 标题 + 删除按钮 */}
         <div className="flex items-start justify-between gap-2">
@@ -345,7 +353,7 @@ function ChapterCard({ chapter }: { chapter: Chapter }) {
         <p className="text-[10px] text-gray-400 dark:text-[#98989D]/70 mt-1">
           {expanded ? '▲ 收起' : '▼ 点击查看全文'}
         </p>
-      </button>
+      </div>
 
       {/* 展开后的正文 */}
       {expanded && (

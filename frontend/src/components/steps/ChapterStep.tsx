@@ -13,13 +13,15 @@ import {
  generateNovelSummary,
  generateTimelineUpdate,
  generateVolumeSummary,
+ reviewChapter,
 } from '../../services/api'
 import { useGenerationStore, restoreChapterBackup } from '../../stores/generationStore'
+import { getApiBase } from '../../lib/tauri'
 import { useReadOnlyToast } from '../useReadOnlyToast'
 import ReadOnlyBanner from '../ReadOnlyBanner'
 import NovelTitleBanner from '../NovelTitleBanner'
 import Loading from '../common/Loading'
-import type { Chapter, ChapterOutline, StoryArc } from '../../types'
+import type { Chapter, ChapterOutline, ReviewResult, StoryArc } from '../../types'
 import TimelinePanel from './TimelinePanel'
 import ChaptersReviewPanel from './ChaptersReviewPanel'
 
@@ -133,6 +135,25 @@ export default function ChapterStep({ onBack }: Props) {
  const chapterSaved = chapter
   ? timeline.some((t) => t.chapter_number === chapter.chapter_number)
   : false
+
+ /* ── 章节审核状态 ───────────── */
+ const [reviewing, setReviewing] = useState(false)
+ const [reviewResult, setReviewResult] = useState<ReviewResult | null>(null)
+ const [reviewPanelOpen, setReviewPanelOpen] = useState(false)
+ const [reviewEnabled, setReviewEnabled] = useState(true) // 默认开启
+
+ // 从后端读取审核开关状态
+ useEffect(() => {
+  const apiBase = getApiBase()
+  fetch(`${apiBase}/api/config`, {
+   headers: { 'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '' },
+  })
+   .then((r) => r.json())
+   .then((data) => {
+    setReviewEnabled((data.review_enabled ?? 'True') === 'True')
+   })
+   .catch(() => {})
+ }, [])
 
  /* ── 🎬 导演加戏成功徽章 ────── */
  const [showSuccessBadge, setShowSuccessBadge] = useState(false)
@@ -661,6 +682,51 @@ export default function ChapterStep({ onBack }: Props) {
   }
  }, [chapter, world, characters, plot, timeline, addTimelineEntry, addChapter, addVolumeSummary, setNovelSummary, arcs, currentArcIndex, arcSummaries, addArc, updateArc, setCurrentArcIndex, addArcSummary, updateChapter, setCompleted])
 
+ /* ── 章节审核 ─────────────────── */
+ const handleReviewChapter = useCallback(async () => {
+  if (!chapter?.content || !world) return
+  setReviewing(true)
+  setReviewResult(null)
+  try {
+   // 前 3 章摘要
+   const recentSummaries = timeline
+    .slice(-3)
+    .map((t) => `第${t.chapter_number}章：${t.summary}`)
+    .join('\n')
+   // 当前弧线上下文
+   const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
+   const arcContext = currentArcRaw
+    ? `弧线「${currentArcRaw.title}」核心冲突：${currentArcRaw.core_conflict}\n预期结局：${currentArcRaw.resolution}`
+    : ''
+   // 角色状态（简化，从 world rules 推导）
+   const worldRules = world.core_rules || ''
+   const result = await reviewChapter(
+    chapter.content,
+    chapter.chapter_number,
+    recentSummaries,
+    arcContext,
+    '',
+    worldRules,
+   )
+   setReviewResult(result)
+   setReviewPanelOpen(true)
+  } catch {
+   // 审核失败不阻塞流程
+   setReviewResult(null)
+  } finally {
+   setReviewing(false)
+  }
+ }, [chapter, world, timeline, arcs, currentArcIndex])
+
+ /* ── 章节审核：生成完成后自动触发（受设置开关控制） ── */
+ const reviewTriggeredRef = useRef<number>(0)
+ useEffect(() => {
+  if (reviewEnabled && chapter?.content && chapter.chapter_number !== reviewTriggeredRef.current && !chapterSaved) {
+   reviewTriggeredRef.current = chapter.chapter_number
+   handleReviewChapter()
+  }
+ }, [reviewEnabled, chapter?.content, chapter?.chapter_number, chapterSaved, handleReviewChapter])
+
  /* ── 生成下一章 ────────────── */
  const handleNextChapter = () => {
   setChapter(null)
@@ -676,6 +742,8 @@ export default function ChapterStep({ onBack }: Props) {
   setStreamTitle('')
   setShowSuccessBadge(false)
   setArcCompletedNotice(null)
+  setReviewResult(null)
+  setReviewPanelOpen(false)
  }
 
  const displayContent = streaming ? streamContent : (chapter?.content ?? '')
@@ -1181,6 +1249,111 @@ export default function ChapterStep({ onBack }: Props) {
          </span>
         )}
        </p>
+      </div>
+     </div>
+    )}
+
+    {/* ── 章节审核结果面板 ── */}
+    {reviewing && (
+     <div className="mt-4 p-4 border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg bg-indigo-50/30 dark:bg-[#0A84FF]/[0.04]">
+      <div className="flex items-center gap-2">
+       <Loading mini text="审核员正在审阅本章…" />
+       <span className="text-xs text-indigo-600 dark:text-[#64D2FF]">五维度质量评估中</span>
+      </div>
+     </div>
+    )}
+    {reviewResult && reviewPanelOpen && (
+     <div className={`mt-4 p-4 border rounded-lg transition-all ${
+      reviewResult.passed
+       ? 'border-emerald-200 dark:border-[#34C759]/[0.2] bg-emerald-50/30 dark:bg-[#34C759]/[0.04]'
+       : 'border-amber-200 dark:border-[#FF9500]/[0.2] bg-amber-50/30 dark:bg-[#FF9500]/[0.04]'
+     }`}>
+      {/* 标题栏 */}
+      <div className="flex items-center justify-between mb-3">
+       <div className="flex items-center gap-2">
+        <span className="text-lg">{reviewResult.passed ? '✅' : '⚠️'}</span>
+        <div>
+         <h4 className="text-sm font-semibold text-gray-800 dark:text-white">
+          审核{reviewResult.passed ? '通过' : '未通过'} · 总分 {reviewResult.total_score}
+         </h4>
+         {reviewResult.summary && (
+          <p className="text-[10px] text-gray-500 dark:text-[#98989D] mt-0.5">{reviewResult.summary}</p>
+         )}
+        </div>
+       </div>
+       <button
+        className="text-xs text-gray-400 dark:text-[#98989D] hover:text-gray-600 dark:hover:text-white"
+        onClick={() => setReviewPanelOpen(false)}
+       >
+        ✕
+       </button>
+      </div>
+
+      {/* 维度评分条 */}
+      <div className="space-y-2">
+       {reviewResult.dimensions.map((dim) => {
+        const dimLabel: Record<string, string> = {
+         arc_alignment: '🎯 弧线合规',
+         continuity: '🔗 连续性',
+         plot_holes: '🕳️ 剧情合理',
+         character_consistency: '👤 角色一致',
+         transition_natural: '🔄 衔接自然',
+        }
+        const color = dim.score >= 70 ? 'bg-emerald-500' : dim.score >= 50 ? 'bg-amber-500' : 'bg-red-500'
+        return (
+         <div key={dim.name}>
+          <div className="flex items-center justify-between mb-1">
+           <span className="text-xs text-gray-600 dark:text-white/70">{dimLabel[dim.name] || dim.name}</span>
+           <span className={`text-xs font-bold ${
+            dim.score >= 70 ? 'text-emerald-600 dark:text-[#34C759]' : dim.score >= 50 ? 'text-amber-600 dark:text-[#FF9500]' : 'text-red-500'
+           }`}>{dim.score}</span>
+          </div>
+          <div className="w-full h-1.5 bg-gray-200 dark:bg-white/[0.1] rounded-full overflow-hidden">
+           <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${dim.score}%` }} />
+          </div>
+          {/* 问题列表 */}
+          {dim.issues.length > 0 && (
+           <ul className="mt-1 space-y-0.5">
+            {dim.issues.map((issue, i) => (
+             <li key={i} className="text-[10px] text-amber-600 dark:text-[#FF9500] pl-2 before:content-['•'] before:mr-1">
+              {issue}
+             </li>
+            ))}
+           </ul>
+          )}
+         </div>
+        )
+       })}
+      </div>
+
+      {/* 操作按钮 */}
+      <div className="flex gap-2 mt-3">
+       <button
+        className="text-xs px-3 py-1.5 rounded bg-indigo-100 dark:bg-[#0A84FF]/[0.1] text-indigo-700 dark:text-[#64D2FF] hover:bg-indigo-200 dark:hover:bg-[#0A84FF]/[0.2] transition-colors"
+        onClick={handleReviewChapter}
+        disabled={reviewing}
+       >
+        🔄 重新审核
+       </button>
+       {!reviewResult.passed && (
+        <button
+         className="text-xs px-3 py-1.5 rounded bg-amber-100 dark:bg-[#FF9500]/[0.1] text-amber-700 dark:text-[#FF9500] hover:bg-amber-200 dark:hover:bg-[#FF9500]/[0.2] transition-colors"
+         onClick={() => {
+          // 将审核意见作为导演加戏注入，重新生成
+          const issues = reviewResult.dimensions
+           .flatMap((d) => d.issues)
+           .slice(0, 3)
+           .join('；')
+          if (issues) {
+           setTempInjection(`修正以下问题：${issues}`)
+          }
+          setReviewResult(null)
+          setReviewPanelOpen(false)
+         }}
+        >
+         🔧 带审核意见重新生成
+        </button>
+       )}
       </div>
      </div>
     )}

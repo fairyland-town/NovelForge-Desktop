@@ -1,11 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicholasrice/tauri/dev/packages/cli/schema.json",
   "productName": "NovelForge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.novelforge.desktop",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://localhost:5174",
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build"
   },
@@ -36,6 +36,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/novelforge-server"]
+    "externalBin": []
   }
 }

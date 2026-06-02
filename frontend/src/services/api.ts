@@ -8,6 +8,7 @@ import type {
   ChapterOutline,
   Character,
   PlotOutline,
+  ReviewResult,
   StyleProfile,
   TimelineEntry,
   Volume,
@@ -620,6 +621,25 @@ export function generateTimelineUpdate(
   })
 }
 
+/** 审核新生成的章节质量（五维度评分） */
+export function reviewChapter(
+  chapterContent: string,
+  chapterNumber: number,
+  recentSummaries: string,
+  arcContext: string,
+  characterStates: string,
+  worldRules: string,
+) {
+  return post<ReviewResult>(`${BASE}/review_chapter`, {
+    chapter_content: chapterContent,
+    chapter_number: chapterNumber,
+    recent_summaries: recentSummaries,
+    arc_context: arcContext,
+    character_states: characterStates,
+    world_rules: worldRules,
+  })
+}
+
 /* ── 后端物理存档（企业级双保险） ─────────── */
 const ARCHIVE_BASE = `${API_BASE}/api/archive`
 
@@ -1055,4 +1075,27 @@ export async function setStorageConfig(storageRoot: string): Promise<{ ok: boole
     throw new Error(detail)
   }
   return r.json()
+}
+
+/* ── 工作区同步 ───────────────────────────────── */
+
+export interface BackendWorkspace {
+  passkey: string
+  novel_title: string
+  genre: string
+  step: number
+  characters: number
+  chapters: number
+}
+
+/** 获取后端所有工作区列表（用于前端自动同步）。 */
+export async function fetchWorkspaces(): Promise<BackendWorkspace[]> {
+  try {
+    const r = await fetch(`${CONFIG_BASE}/workspaces`)
+    if (!r.ok) return []
+    const data = await r.json()
+    return data?.workspaces ?? []
+  } catch {
+    return []
+  }
 }

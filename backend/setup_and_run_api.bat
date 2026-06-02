@@ -31,11 +31,11 @@ if exist requirements.txt (
 )
 
 echo.
-echo [INFO] Starting API server on 127.0.0.1:8000...
+echo [INFO] Starting API server on 127.0.0.1:8099...
 echo.
 
 :: Start server
-uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
+uvicorn api.main:app --host 127.0.0.1 --port 8099 --reload
 
 echo.
 pause

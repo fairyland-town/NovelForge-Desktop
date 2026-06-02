@@ -1,116 +1,218 @@
-# Universal Novel AI（通用 AI 小说生成平台）
+<div align="center">
 
-我构建了一个以 **多步推理流水线（Multi-Step Pipeline）** 为核心的 AI 长文本生成系统，并通过「风格分析 → 世界观生成 → 角色生成 → 剧情构建 → 章节撰写」的分层编排，实现了从零到完整长篇小说的全自动闭环——**输入即大纲，输出即成书**。
+# 🔥 NovelForge Desktop
 
----
+**通用分层模块化 AI 长文本/小说生成平台**
 
-## 工作流：多步编排 + 人类在环（Human-in-the-Loop）
+基于 Tauri 2 + React + FastAPI 的本地桌面应用，通过结构化流水线引导 AI 生成百万字级长篇小说
 
-生成任务被拆解为 **5 个串联环节**，每一步的产物都是下一步的"强约束"：
+`v0.3.0`
 
-```
-输入（风格/类型/关键词）
-    ↓
-① 输入解析与风格匹配  ←  LLM 分析爆款文段提取风格特征
-    ↓
-② 世界观生成          ←  结构化设定（力量体系、地理、科技等）
-    ↓
-③ 角色生成            ←  导演模式支持主角定制
-    ↓
-④ 剧情大纲生成        ←  分幕/分卷 + 核心冲突
-    ↓
-⑤ 章内细纲 → 章节扩写  ←  3~4 个小节细纲 → 3000~5000 字正文
-```
-
-**核心机制：**
-- **Planner（规划器）**：由 PromptManager 统一管理所有提示词模板，每个环节都有专用的 System Prompt + User Prompt 策略
-- **Executor（执行器）**：GenerationService 编排各环节调用，通过 LLMClient 统一封装 LLM API（支持 OpenAI 兼容格式）
-- **Reviewer（审核器）**：用户可在每个步骤介入修改（人类在环），编辑确认后再流入下一步
-
-### 长链路推理与多轮自反馈
-
-系统内置了一套 **长时记忆（Timeline）** 机制：
-
-- 每生成一章，自动调用 LLM 提取「本章剧情摘要」和「关键状态变更」
-- 时间线注入后续章节的 System Prompt，形成「前情提要」硬约束
-- 滑动窗口保留最近 10 章，防止 Token 爆炸的同时保证长篇连载一致性
-- **节奏控制指令**根据当前章节进度（0~100%）动态调整——前期铺垫展开，中期收拢高潮，终章强制完结闭环
-
-整个过程支持 **异步化执行**（Celery 任务队列），前端实时流式展示（SSE 打字机效果），用户无需等待。
+</div>
 
 ---
 
-## 风格系统：爆款驱动的自适应优化
+## 📖 项目简介
 
-核心围绕 **「爆款风格特征提取与注入」** 构建内容优化系统：
+NovelForge 是一款**离线优先**的桌面端 AI 小说创作工具。它将长篇小说的创作过程拆解为**风格设定 → 世界观构建 → 角色创建 → 大纲规划 → 章节生成**五个结构化步骤，通过精心设计的分层记忆系统和 Token 预算管理，支持生成 **100+ 章节、30万字以上**的完整长篇小说。
 
-1. **分析层**：用户粘贴爆款参考文段 → LLM 自动提取文风、节奏、行文特点三大维度的风格特征
-2. **匹配层**：支持三大预设风格框架（番茄无脑爽文 / 起点硬核玄幻 / 脑洞无限流）+ 通用流派自由定义
-3. **注入层**：组合后的 style_prompt 注入所有后续生成环节，实现风格一致性约束
+与在线 AI 写作工具不同，NovelForge 完全运行在本地——数据存储在本地磁盘，后端以 sidecar 形式随桌面应用自动启停，无需手动部署任何服务。
 
-系统内置 **脑洞灵感库（RANDOM IDEAS）** 管理机制：
+## ✨ 核心特性
 
-- 每个脑洞绑定一个预设风格
-- 消耗一条脑洞后，AI 异步自动补货——在同一风格框架下碰撞世界观与金手指完全不同的新脑洞
-- Few-Shot 小样本学习确保补货质量，持续保持灵感库的多样性与新鲜度
+- **五步向导式创作流水线** — 从风格设定到章节生成，逐步引导完成整部小说的创作
+- **分层记忆系统** — 小说级/卷级/弧级/章节级四层摘要架构，确保百万字级别的剧情连贯性
+- **Token 预算管理** — 智能分配上下文窗口（默认 100万 Token），优先级动态调度，优雅降级
+- **章节质量评审** — 生成后自动从弧线对齐、连贯性、情节漏洞、角色一致性、过渡自然度五个维度打分
+- **导演模式** — 支持自定义主角名、临时剧情注入、按进度百分比控制节奏
+- **故事弧续写引擎** — 初始大纲用完后，可无缝续写新弧线并自动追踪伏笔
+- **SSE 流式生成** — 实时打字机效果，支持单章和批量连续流式生成
+- **本地 JSON 存储** — 每章独立 JSON 文件 + 自动导出 TXT，工作空间按项目隔离
 
----
+## 🖥️ 系统要求
 
-## 导演模式：人机协同的精细控场
-
-系统提供三大控场能力：
-
-| 能力 | 说明 |
+| 项目 | 要求 |
 |------|------|
-| **主角定制** | 指定男主/女主名字，所有生成结果强制围绕指定角色展开 |
-| **临时加戏** | 在任意一章注入自定义剧情元素，AI 在不破坏主线的前提下自然融入 |
-| **细纲编辑** | 章内 3~4 个小节细纲由 AI 生成 → 用户手动编辑调整 → AI 基于细纲扩写正文 |
+| **操作系统** | Windows 10+ (主要支持)；macOS / Linux 理论兼容（需自行编译） |
+| **Node.js** | 18+ (推荐 20+) |
+| **Python** | 3.11+ |
+| **Rust** | 最新稳定版（Tauri 编译需要） |
+| **LLM API Key** | DeepSeek（默认）、OpenAI 或其他 OpenAI 兼容 API |
 
-这个「生成 — 干预 — 再生成」的闭环，让用户从"逐字敲打"转变为"编辑审批"，**写作效率提升 5 倍以上**。
+## 🚀 快速开始
 
----
+### 1. 克隆项目
 
-## 架构：单体分层，边界清晰
-
-```
-universal_novel_ai/
-├── frontend/          # Web UI 前端（向导式交互 + 流式展示）
-├── backend/
-│   ├── api/           # 路由分发、参数校验（不含业务逻辑）
-│   └── services/      # 业务流水线编排（串联各生成环节）
-├── engine/            # AI 生成核心（LLM 统一入口 + Prompt 管理）
-├── style_system/      # 风格配置与特征提取
-├── data/              # 数据库与向量存储抽象层
-└── shared/            # 全栈共享数据校验模型
+```bash
+git clone https://github.com/your-username/NovelForge-Desktop.git
+cd NovelForge-Desktop
 ```
 
-**关键设计原则：**
-- 所有 LLM 调用集中在 `engine/llm_client.py`，一处封装支持 Mock/OpenAI 切换
-- 所有 Prompt 模板集中在 `engine/prompt_manager.py`，禁止硬编码散落
-- 每步生成物版本化存储，支持回滚
-- 所有生成任务异步执行，避免阻塞
-- 单文件严禁超过 300 行，拆分粒度精细
+### 2. 安装后端依赖
+
+```bash
+# 推荐使用虚拟环境
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS/Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 3. 安装前端依赖
+
+```bash
+cd frontend
+npm install
+```
+
+### 4. 配置环境变量
+
+在项目根目录创建 `.env` 文件：
+
+```env
+LLM_API_KEY=sk-your-api-key-here
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MODEL=deepseek-chat
+```
+
+### 5. 启动开发环境
+
+```bash
+# 终端 1：启动后端
+cd backend
+python run_server.py
+
+# 终端 2：启动前端
+cd frontend
+npm run dev
+```
+
+浏览器访问 `http://localhost:5174` 即可使用。
+
+## 🏗️ 开发与编译
+
+### 开发模式
+
+```bash
+# 后端（默认端口 8099）
+cd backend && python run_server.py
+
+# 前端（默认端口 5174，自动代理 API 到后端）
+cd frontend && npm run dev
+```
+
+### 打包桌面应用
+
+```bash
+# 1. 先将后端编译为 sidecar 二进制
+cd backend
+pyinstaller novelforge-server.spec
+# 生成的可执行文件会放到 frontend/src-tauri/binaries/
+
+# 2. 编译 Tauri 桌面应用
+cd frontend
+npm run tauri build
+# 产出位于 frontend/src-tauri/target/release/bundle/
+```
+
+> **注意**：首次编译 Tauri 会下载并编译 Rust 依赖，耗时较长（约 5-15 分钟）。后续增量编译会快很多。
+
+### 使用 Mock 模式（无需 API Key）
+
+开发时如无 API Key，可在设置页面启用 **Mock 模式**，引擎会返回模拟文本用于测试完整流程。
+
+## 📁 项目架构
+
+```
+NovelForge-Desktop/
+├── frontend/                  # 桌面应用前端（React + Tauri）
+│   ├── src/
+│   │   ├── pages/             # 页面：Workbench, Overview, Library, Settings, ArcContinuation
+│   │   ├── components/        # 步骤组件（Style, World, Character, Plot, Chapter）+ UI 原子组件
+│   │   ├── stores/            # Zustand 全局状态（generationStore.ts）
+│   │   ├── services/          # API 客户端（api.ts）
+│   │   ├── types/             # TypeScript 类型定义（与 shared/schemas.py 对应）
+│   │   ├── lib/               # Tauri 辅助函数、主题、项目管理
+│   │   └── layout/            # 桌面布局（自定义标题栏）
+│   └── src-tauri/             # Rust Tauri Shell（sidecar 生命周期管理）
+│       ├── src/main.rs
+│       ├── tauri.conf.json
+│       └── Cargo.toml
+├── backend/                   # Python FastAPI 后端
+│   ├── api/                   # 路由层（仅路由 + 校验，无业务逻辑）
+│   │   └── routes/            # generation, config, archive, inspirations, style
+│   ├── services/              # 业务编排层
+│   ├── config/                # 配置（pydantic-settings，从 .env 读取）
+│   └── data/                  # 存储层（LocalJsonDriver）
+├── engine/                    # AI 生成核心（所有 LLM 调用仅在此模块）
+│   ├── llm_client.py          # 异步 LLM 客户端（Mock + OpenAI 兼容）
+│   ├── prompt_manager.py      # 所有 Prompt 模板集中管理（~2200 行）
+│   └── token_budget.py        # Token 预算分配与管理
+├── shared/                    # 跨栈共享数据模型
+│   └── schemas.py             # Pydantic 模型（WorldSetting, Character, PlotOutline, Chapter…）
+└── style_system/              # 风格配置子系统
+```
+
+### 架构原则
+
+| 层级 | 职责 | 禁止事项 |
+|------|------|----------|
+| `frontend/` | UI 渲染、用户交互、状态管理 | 不直接调用 LLM |
+| `backend/api/` | 路由定义、请求校验 | 不包含任何业务逻辑 |
+| `backend/services/` | 业务编排、流水线控制 | 不直接调用 LLM API |
+| `engine/` | LLM 调用、Prompt 管理、Token 控制 | 不涉及存储和 API 路由 |
+| `shared/` | 数据模型定义 | 不含业务逻辑 |
+
+## 📝 使用指南
+
+### 基本工作流
+
+1. **新建项目** — 在工作台创建一个新的小说项目，填写项目名称
+2. **风格设定** — 选择类型（玄幻/都市/科幻等），或粘贴参考文本让 AI 分析风格
+3. **世界观构建** — 点击生成，AI 会创建包含地名、力量体系、核心规则等要素的完整世界观
+4. **角色创建** — 批量生成主角和配角，支持自定义角色名
+5. **大纲规划** — AI 生成卷弧结构和章节规划
+6. **章节生成** — 逐章或批量生成，支持"先生成大纲再写正文"的两阶段模式
+7. **续写故事弧** — 初始大纲完成后，可无缝续写新弧线
+
+### 关键操作
+
+- **修改主角名**：在角色创建步骤中，可指定男/女主角的自定义名称
+- **临时剧情注入**：在章节生成时，可为单章添加临时剧情指令
+- **查看导出文件**：每章生成后自动导出 TXT，存储在项目工作空间的 `chapters/` 目录下
+- **切换 LLM 模型**：在设置页面可切换 DeepSeek / GPT-4o / Claude 等模型
+
+## 🤝 贡献指南
+
+欢迎提交 Issue 和 Pull Request！
+
+1. Fork 本仓库
+2. 创建特性分支：`git checkout -b feature/amazing-feature`
+3. 提交更改：`git commit -m 'feat: add amazing feature'`
+4. 推送分支：`git push origin feature/amazing-feature`
+5. 提交 Pull Request
+
+### 代码规范
+
+- 前端：TypeScript strict 模式，ESLint + Prettier
+- 后端：Ruff linting + mypy 类型检查
+- 单文件不超过 300 行（拆分粒度）
+- 所有 LLM 调用必须在 `engine/` 模块内
+- 所有 Prompt 模板集中在 `engine/prompt_manager.py`
+
+## 📄 许可证
+
+本项目采用 [MIT License](LICENSE) 开源协议。
 
 ---
 
-## 部署与数据持久化
+<div align="center">
 
-- 支持 **本地 JSON 文件存储**（开箱即用）与 **Cloud Sync 云端同步** 双模式
-- 后端草稿箱（Draft Manager）支持整本书的实时存档/加载/完结销毁
-- Celery 异步 worker 处理生成任务 + 定时补货任务
-- Nginx + Systemd 部署方案就绪，一键上云
+**Built with ❤️ by NovelForge Team**
 
----
+*Tauri 2 · React 18 · FastAPI · DeepSeek*
 
-## 量化效果
-
-目前系统已稳定运行，在日常使用中：
-
-- **内容生产效率提升 5 倍以上**：从逐字写作转为编辑审批模式
-- **支持 10 万字级长篇小说持续生成**：时间线记忆系统确保前文一致性
-- **脑洞灵感库持续自我迭代**：消耗即补货，永不枯竭
-- **多风格自适应分发**：一套系统覆盖男频爽文、硬核玄幻、无限流等多种爆款风格
-
----
-
-*本系统定位为通用 AI 小说生成基础设施，不对接具体内容分发平台，专注于「生成质量」与「创作效率」本身。*
+</div>

@@ -377,6 +377,30 @@ class NovelSummary(BaseModel):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+# ------------------------------------------------------------------
+# 章节审核
+# ------------------------------------------------------------------
+
+
+class ReviewDimension(BaseModel):
+    """审核维度评分 — 单个维度的得分和具体问题。"""
+
+    name: str = Field(..., description="维度名称：arc_alignment/continuity/plot_holes/character_consistency/transition_natural")
+    score: int = Field(default=0, ge=0, le=100, description="维度得分 0-100")
+    issues: list[str] = Field(default_factory=list, description="该维度发现的具体问题列表")
+
+
+class ReviewResult(BaseModel):
+    """章节审核结果 — 五维度评分 + 综合判定。"""
+
+    passed: bool = Field(default=True, description="是否通过审核（总分>=70 且无高权重维度<50）")
+    total_score: int = Field(default=0, ge=0, le=100, description="加权总分")
+    summary: str = Field(default="", description="一句话总评")
+    dimensions: list[ReviewDimension] = Field(default_factory=list, description="五个维度的评分详情")
+    chapter_number: int = Field(default=0, description="审核的章节号")
+    checked_at: str = Field(default="", description="审核时间 ISO8601")
+
+
 class StyleProfile(BaseModel):
     """全局风格配置 — 用户选择的类型 + LLM 分析结果 + 组合的系统指令。"""
 

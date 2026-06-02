@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = ""
     """LLM 服务 API 密钥。"""
 
-    LLM_BASE_URL: str = "https://api.openai.com/v1"
+    LLM_BASE_URL: str = "https://api.deepseek.com"
     """兼容 OpenAI 格式的 API 端点地址（可切换至 DeepSeek / 国内镜像等）。"""
 
     LLM_MODEL_NAME: str = "deepseek-v4-flash"
@@ -47,6 +47,9 @@ class Settings(BaseSettings):
 
     BATCH_CHAPTER_SIZE: int = 5
     """单次批量生成章节数。"""
+
+    REVIEW_ENABLED: bool = True
+    """章节审核开关 — True 时每章生成后自动运行审核员检查质量。"""
 
     # ── 存储 ──────────────────────────────────────────────────────────
     DEVICE_ID: str = "local_dev"

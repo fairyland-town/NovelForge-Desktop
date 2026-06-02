@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Key, FolderOpen, Cpu, Info, ExternalLink, Check, Eye, EyeOff, AlertTriangle } from 'lucide-react'
+import { Key, FolderOpen, Cpu, Info, ExternalLink, Check, Eye, EyeOff, AlertTriangle, ShieldCheck } from 'lucide-react'
 import { getApiBase } from '../lib/tauri'
 import { getStorageConfig, setStorageConfig } from '../services/api'
 
@@ -41,6 +41,10 @@ export default function SettingsPage() {
   const [storageSaved, setStorageSaved] = useState(false)
   const [storageLoading, setStorageLoading] = useState(true)
 
+  // 章节审核开关
+  const [reviewEnabled, setReviewEnabled] = useState(true)
+  const [reviewLoading, setReviewLoading] = useState(true)
+
   const apiBase = getApiBase()
 
   useEffect(() => {
@@ -55,9 +59,10 @@ export default function SettingsPage() {
         const model = MODELS.find((m) => m.value === data.llm_model_name)
         setKeyUrl(model?.defaultUrl ?? '')
         setSavedProvider(model?.provider ?? '')
+        setReviewEnabled((data.review_enabled ?? 'True') === 'True')
       })
       .catch(() => {})
-      .finally(() => setLoading(false))
+      .finally(() => { setLoading(false); setReviewLoading(false) })
 
     // 加载存储配置
     getStorageConfig()
@@ -142,6 +147,26 @@ export default function SettingsPage() {
       }
     } catch (e) {
       console.warn('文件夹选择失败:', e)
+    }
+  }
+
+  const handleReviewToggle = async (val: boolean) => {
+    setReviewEnabled(val)
+    try {
+      const res = await fetch(`${apiBase}/api/config/review_toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '',
+        },
+        body: JSON.stringify({ review_enabled: val }),
+      })
+      if (!res.ok) {
+        // 回滚
+        setReviewEnabled(!val)
+      }
+    } catch {
+      setReviewEnabled(!val)
     }
   }
 
@@ -338,6 +363,44 @@ export default function SettingsPage() {
         </button>
       </div>
 
+      {/* ── 章节审核 ── */}
+      <div className={`${cardCls} p-6 space-y-4`}>
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-[#34C759]/10 text-[#34C759]"><ShieldCheck className="w-5 h-5" /></div>
+          <div>
+            <h2 className="text-[#1D1D1F] dark:text-white font-semibold text-sm">章节审核</h2>
+            <p className="text-[#86868B] dark:text-[#98989D] text-sm">生成后自动审核章节质量（弧线合规、连续性、剧情合理性等五维度）</p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between p-3 bg-black/[0.02] dark:bg-white/[0.04] rounded-xl border border-black/[0.06] dark:border-white/[0.08]">
+          <div>
+            <p className="text-sm text-[#1D1D1F] dark:text-white font-medium">自动审核</p>
+            <p className="text-[11px] text-[#86868B] dark:text-[#98989D]/60 mt-0.5">
+              {reviewEnabled ? '每章生成后自动运行审核员检查质量' : '已关闭，生成后不会自动审核'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleReviewToggle(!reviewEnabled)}
+            disabled={reviewLoading}
+            className={`relative w-11 h-6 rounded-full transition-colors duration-200 ${
+              reviewEnabled
+                ? 'bg-[#34C759] dark:bg-[#30D158]'
+                : 'bg-black/[0.1] dark:bg-white/[0.15]'
+            }`}
+          >
+            <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+              reviewEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+            }`} />
+          </button>
+        </div>
+
+        <p className="text-xs text-[#86868B] dark:text-[#98989D]">
+          关闭后可减少每章一次的 LLM 审核调用，节省 API 费用。配置保存到 .env 文件，重启后依然生效。
+        </p>
+      </div>
+
       {/* ── 关于 ── */}
       <div className={`${cardCls} p-6 space-y-3`}>
         <div className="flex items-center gap-3">
@@ -345,7 +408,7 @@ export default function SettingsPage() {
           <h2 className="text-[#1D1D1F] dark:text-white font-semibold text-sm">关于</h2>
         </div>
         <div className="text-sm text-[#86868B] dark:text-[#98989D] space-y-1.5 pl-[52px]">
-          <p>NovelForge Desktop v0.2.0</p>
+          <p>NovelForge Desktop v0.3.0</p>
           <p>基于 Tauri v2 + React + FastAPI 构建</p>
           <p className="text-xs text-[#86868B]/70 dark:text-[#98989D]/60">数据完全本地存储，不上传任何内容到云端</p>
         </div>

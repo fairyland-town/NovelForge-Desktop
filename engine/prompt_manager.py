@@ -1102,6 +1102,92 @@ class PromptManager:
         return "\n\n".join(lines)
 
     @staticmethod
+    def build_chapter_review_prompt(
+        chapter_content: str,
+        chapter_number: int,
+        recent_summaries: str = "",
+        arc_context: str = "",
+        character_states: str = "",
+        world_rules: str = "",
+    ) -> tuple[str, str]:
+        """构建章节审核的 System Prompt 和 User Prompt。
+
+        审核员以独立编辑视角审视新生成的章节，从五个维度打分。
+
+        Args:
+            chapter_content: 新章节正文（截取前 4000 字）
+            chapter_number: 章节号
+            recent_summaries: 前 3 章的摘要（用于检查连续性和衔接）
+            arc_context: 当前弧线/卷的设定信息
+            character_states: 角色当前状态上下文
+            world_rules: 世界观核心规则
+
+        Returns:
+            (system_prompt, user_prompt) 元组
+        """
+        system_prompt = (
+            "你是一位资深小说编辑和质量审核员，拥有二十年网文审稿经验。"
+            "你的工作是以极其严苛的标准审核新生成的章节，找出任何质量缺陷。\n\n"
+            "【审核维度与评分标准】\n\n"
+            "1. 弧线合规性（arc_alignment）— 权重：高\n"
+            "   本章是否符合当前故事弧的核心冲突和阶段任务？\n"
+            "   - 弧线的核心冲突是否在推进？阶段任务是否完成？\n"
+            "   - 是否偏离弧线主题？是否跳过了必要的铺垫？\n"
+            "   - 是否违反了阶段禁忌（forbidden_rush）？\n\n"
+            "2. 连续性（continuity）— 权重：高\n"
+            "   与前几章是否连贯？\n"
+            "   - 角色位置、伤势、物品、能力水平是否连续？\n"
+            "   - 时间线是否连贯？有无时间跳跃缺少交代？\n"
+            "   - 已建立的事实是否被矛盾？\n\n"
+            "3. 剧情合理性（plot_holes）— 权重：高\n"
+            "   有无逻辑漏洞？\n"
+            "   - 因果关系是否合理？有无不合理巧合？\n"
+            "   - 角色行为是否符合动机和性格？\n"
+            "   - 有无「为了剧情而剧情」的生硬转折？\n\n"
+            "4. 角色一致性（character_consistency）— 权重：中\n"
+            "   角色是否「走形」？\n"
+            "   - 性格、说话方式、决策逻辑是否前后一致？\n"
+            "   - 角色之间的关系互动是否符合已建立的模式？\n"
+            "   - 新出场角色是否符合设定？\n\n"
+            "5. 衔接自然度（transition_natural）— 权重：中\n"
+            "   章首与上章章尾是否自然衔接？\n"
+            "   - 场景转换是否突兀？\n"
+            "   - 时间跳跃是否有交代？\n"
+            "   - 章末是否有适当的悬念或收束？\n\n"
+            "【评分标准】每维度 0-100 分：\n"
+            "- 90-100：优秀，无问题\n"
+            "- 70-89：良好，有小瑕疵但不影响阅读\n"
+            "- 50-69：一般，有明显问题需要关注\n"
+            "- 0-49：差，有严重问题需要修正\n\n"
+            "【通过标准】\n"
+            "- 总分（加权平均）>= 70 且三个高权重维度（arc_alignment/continuity/plot_holes）均 >= 50\n\n"
+            "请严格按以下 JSON 格式输出，不要包含 Markdown 代码块标记：\n"
+            '{"total_score": 85, "passed": true, "summary": "一句话总评", '
+            '"dimensions": ['
+            '{"name": "arc_alignment", "score": 90, "issues": []}, '
+            '{"name": "continuity", "score": 80, "issues": ["问题描述"]}, '
+            '{"name": "plot_holes", "score": 85, "issues": []}, '
+            '{"name": "character_consistency", "score": 88, "issues": []}, '
+            '{"name": "transition_natural", "score": 75, "issues": ["问题描述"]}'
+            ']}'
+        )
+
+        context_parts = []
+        if world_rules:
+            context_parts.append(f"【世界观核心规则】\n{world_rules[:800]}")
+        if arc_context:
+            context_parts.append(f"【当前弧线/卷设定】\n{arc_context[:1000]}")
+        if character_states:
+            context_parts.append(f"【角色状态记录】\n{character_states[:1200]}")
+        if recent_summaries:
+            context_parts.append(f"【前几章摘要（用于检查连续性和衔接）】\n{recent_summaries[:1500]}")
+        context_parts.append(f"【待审核章节 · 第 {chapter_number} 章】\n{chapter_content[:4000]}")
+
+        user_prompt = "\n\n".join(context_parts)
+
+        return system_prompt, user_prompt
+
+    @staticmethod
     def build_chapter_from_outline_stream_prompt(
         world_context: str,
         characters_context: str,

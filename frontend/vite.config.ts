@@ -6,11 +6,11 @@ export default defineConfig({
   // Tauri 需要固定端口，不要清屏
   clearScreen: false,
   server: {
-    port: 5173,
+    port: 5174,
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:8099',
         changeOrigin: true,
       },
     },

@@ -13,6 +13,8 @@ from urllib.parse import unquote
 
 from fastapi import Header, HTTPException
 
+from data import draft_manager
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +52,11 @@ async def get_novel_context(
         )
     workspace = x_workspace_id.strip()
     novel_title = unquote(x_novel_title.strip()) if x_novel_title else ""
+
+    # 前端首次加载新项目时 novel_title 可能为空，从 .project_meta.json 回退
+    if not novel_title:
+        novel_title = draft_manager.get_current_novel(workspace)
+
     return (workspace, novel_title)
 
 

@@ -18,6 +18,7 @@ from shared.schemas import (
     ChapterOutline,
     Character,
     PlotOutline,
+    ReviewResult,
     StoryArc,
     Volume,
     StyleProfile,
@@ -930,3 +931,61 @@ async def generate_batch_expand(req: GenerateBatchExpandRequest) -> StreamingRes
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ── 章节审核 API ─────────────────────────────────────
+
+
+class ReviewChapterRequest(BaseModel):
+    """章节审核请求体。"""
+
+    chapter_content: str = Field(..., min_length=1, description="待审核章节正文")
+    chapter_number: int = Field(..., ge=1, description="章节序号")
+    recent_summaries: str = Field(default="", description="前几章摘要（用于检查连续性）")
+    arc_context: str = Field(default="", description="当前弧线/卷设定信息")
+    character_states: str = Field(default="", description="角色当前状态上下文")
+    world_rules: str = Field(default="", description="世界观核心规则")
+
+
+@router.post("/review_chapter", response_model=ReviewResult)
+async def review_chapter(
+    req: ReviewChapterRequest,
+    ctx: tuple = Depends(get_optional_novel_context),
+) -> ReviewResult:
+    """审核新生成的章节质量（五维度评分）。
+
+    非阻塞设计，审核失败时默认通过。
+    审核结果会持久化到 review_log.json。
+    """
+    from config.settings import settings
+    from services.chapter_reviewer import ChapterReviewer, get_review_log
+
+    # 检查审核开关
+    if not settings.REVIEW_ENABLED:
+        return ReviewResult(
+            passed=True,
+            total_score=100,
+            summary="审核已关闭",
+            chapter_number=req.chapter_number,
+        )
+
+    reviewer = ChapterReviewer()
+    result = await reviewer.review(
+        chapter_content=req.chapter_content,
+        chapter_number=req.chapter_number,
+        recent_summaries=req.recent_summaries,
+        arc_context=req.arc_context,
+        character_states=req.character_states,
+        world_rules=req.world_rules,
+    )
+
+    # 持久化审核日志
+    workspace, novel_title = ctx
+    if workspace and novel_title:
+        try:
+            log = get_review_log(workspace, novel_title)
+            log.add_result(result)
+        except Exception:
+            logger.warning("审核日志持久化失败", exc_info=True)
+
+    return result

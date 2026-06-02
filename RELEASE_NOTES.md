@@ -1,4 +1,4 @@
-# NovelForge v0.2.0 发行总结
+# NovelForge v0.3.0 发行总结
 
 **发布日期：** 2026-05-30
 **构建环境：** Windows 10 / Python 3.12 / Node.js / Rust (Tauri v2)

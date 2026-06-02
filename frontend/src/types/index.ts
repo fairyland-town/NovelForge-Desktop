@@ -206,3 +206,22 @@ export interface StyleProfile {
   created_at: string
   updated_at: string
 }
+
+/* ── 章节审核 ──────────────────────── */
+
+/** 审核维度评分 */
+export interface ReviewDimension {
+  name: string
+  score: number
+  issues: string[]
+}
+
+/** 章节审核结果 */
+export interface ReviewResult {
+  passed: boolean
+  total_score: number
+  summary: string
+  dimensions: ReviewDimension[]
+  chapter_number: number
+  checked_at: string
+}

@@ -62,7 +62,7 @@ export default function SettingsPage() {
         setBaseUrl(data.llm_base_url ?? '')
         setModelName(data.llm_model_name ?? '')
         const model = MODELS.find((m) => m.value === data.llm_model_name)
-        setKeyUrl(model?.defaultUrl ?? '')
+        setKeyUrl(data.llm_key_url ?? model?.defaultUrl ?? '')
         setSavedProvider(model?.provider ?? '')
         setReviewEnabled((data.review_enabled ?? 'True') === 'True')
       })
@@ -107,6 +107,7 @@ export default function SettingsPage() {
     if (apiKey.trim()) body.llm_api_key = apiKey.trim()
     if (cleanUrl.trim()) body.llm_base_url = cleanUrl.trim()
     if (modelName.trim()) body.llm_model_name = modelName.trim()
+    if (keyUrl.trim()) body.llm_key_url = keyUrl.trim()
 
     try {
       const res = await fetch(`${apiBase}/api/config`, {
@@ -137,8 +138,9 @@ export default function SettingsPage() {
 
   const handleStorageSave = async () => {
     if (!storageInput.trim()) return
+    const normalizedPath = storageInput.trim().replace(/\\/g, '/')
     try {
-      const res = await setStorageConfig(storageInput.trim())
+      const res = await setStorageConfig(normalizedPath)
       setStorageRoot(res.storage_root)
       setStorageInput(res.storage_root)
       setStorageIsDefault(false)
@@ -156,7 +158,7 @@ export default function SettingsPage() {
         title: '选择存储根目录',
       })
       if (selected) {
-        setStorageInput(selected as string)
+        setStorageInput((selected as string).replace(/\\/g, '/'))
       }
     } catch (e) {
       console.warn('文件夹选择失败:', e)
@@ -220,8 +222,9 @@ export default function SettingsPage() {
       setImporting(true)
       setDataMessage(null)
 
-      const response = await fetch(selected as string)
-      const blob = await response.blob()
+      const { readFile } = await import('@tauri-apps/plugin-fs')
+      const fileBytes = await readFile(selected as string)
+      const blob = new Blob([fileBytes], { type: 'application/octet-stream' })
       const formData = new FormData()
       formData.append('file', new File([blob], 'backup.novelforge'))
 
@@ -232,7 +235,8 @@ export default function SettingsPage() {
       })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || '导入失败')
       const result = await res.json()
-      setDataMessage({ type: 'success', text: `导入成功！共 ${result.imported} 个文件` })
+      setDataMessage({ type: 'success', text: `导入成功！共 ${result.imported} 个文件，页面即将刷新...` })
+      setTimeout(() => { window.location.reload() }, 1500)
 
       // 刷新统计
       const statsRes = await fetch(`${apiBase}/api/data/stats`, {
@@ -323,15 +327,15 @@ export default function SettingsPage() {
           </p>
         </div>
 
-        {/* ── API Key 获取地址（只读） ── */}
+        {/* ── API Key 获取地址 ── */}
         <div>
           <label className="block text-xs font-medium text-[#86868B] dark:text-[#98989D] mb-1.5">API Key 获取地址</label>
           <div className="flex gap-2">
             <Input
               value={keyUrl}
-              readOnly
+              onChange={(e) => setKeyUrl(e.target.value)}
               placeholder="选择模型后自动填充"
-              className="flex-1 opacity-70 cursor-default"
+              className="flex-1"
             />
             {keyUrl && (
               <a href={keyUrl} target="_blank" rel="noopener noreferrer"

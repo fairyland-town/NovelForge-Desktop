@@ -44,6 +44,12 @@ export default function SettingsPage() {
   const [reviewEnabled, setReviewEnabled] = useState(true)
   const [reviewLoading, setReviewLoading] = useState(true)
 
+  // 数据管理状态
+  const [dataStats, setDataStats] = useState<{workspaces: number; total_files: number; total_size_mb: number} | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [dataMessage, setDataMessage] = useState<{type: 'success' | 'error'; text: string} | null>(null)
+
   const apiBase = getApiBase()
 
   useEffect(() => {
@@ -72,6 +78,14 @@ export default function SettingsPage() {
       })
       .catch(() => {})
       .finally(() => setStorageLoading(false))
+
+    // 加载数据统计
+    fetch(`${apiBase}/api/data/stats`, {
+      headers: { 'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '' },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setDataStats(d) })
+      .catch(() => {})
   }, [apiBase])
 
   const handleModelChange = (val: string) => {
@@ -166,6 +180,74 @@ export default function SettingsPage() {
       }
     } catch {
       setReviewEnabled(!val)
+    }
+  }
+
+  const handleExport = async () => {
+    setExporting(true)
+    setDataMessage(null)
+    try {
+      const res = await fetch(`${apiBase}/api/data/export`, {
+        headers: { 'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '' },
+      })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || '导出失败')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = res.headers.get('content-disposition')?.match(/filename=(.+)/)?.[1] || 'NovelForge_备份.novelforge'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      setDataMessage({ type: 'success', text: '导出成功！文件已保存到浏览器默认下载目录（通常为 C:\\Users\\用户名\\Downloads）' })
+    } catch (e) {
+      setDataMessage({ type: 'error', text: `导出失败: ${e instanceof Error ? e.message : String(e)}` })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleImport = async () => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const selected = await open({
+        multiple: false,
+        title: '选择备份文件',
+        filters: [{ name: 'NovelForge 备份', extensions: ['novelforge'] }],
+      })
+      if (!selected) return
+      setImporting(true)
+      setDataMessage(null)
+
+      const response = await fetch(selected as string)
+      const blob = await response.blob()
+      const formData = new FormData()
+      formData.append('file', new File([blob], 'backup.novelforge'))
+
+      const res = await fetch(`${apiBase}/api/data/import`, {
+        method: 'POST',
+        headers: { 'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '' },
+        body: formData,
+      })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || '导入失败')
+      const result = await res.json()
+      setDataMessage({ type: 'success', text: `导入成功！共 ${result.imported} 个文件` })
+
+      // 刷新统计
+      const statsRes = await fetch(`${apiBase}/api/data/stats`, {
+        headers: { 'X-Workspace-ID': localStorage.getItem('novel_active_project') ?? '' },
+      })
+      if (statsRes.ok) {
+        const stats = await statsRes.json()
+        setDataStats(stats)
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'cancelled') {
+        setDataMessage({ type: 'error', text: `导入失败: ${e.message}` })
+      }
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -396,6 +478,53 @@ export default function SettingsPage() {
         <p className="text-xs text-[#86868B] dark:text-[#98989D]">
           关闭后可减少每章一次的 LLM 审核调用，节省 API 费用。配置保存到 .env 文件，重启后依然生效。
         </p>
+      </div>
+
+      {/* ── 数据管理 ── */}
+      <div className={`${cardCls} p-6 space-y-4`}>
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-[#5856D6]/10 text-[#5856D6]"><FolderOpen className="w-5 h-5" /></div>
+          <div>
+            <h2 className="text-[#1D1D1F] dark:text-white font-semibold text-sm">数据管理</h2>
+            <p className="text-[#86868B] dark:text-[#98989D] text-sm">导出备份或从备份恢复数据</p>
+          </div>
+        </div>
+
+        {dataStats && (
+          <div className="flex items-center gap-4 p-3 bg-black/[0.02] dark:bg-white/[0.04] rounded-xl border border-black/[0.06] dark:border-white/[0.08]">
+            <div className="text-center">
+              <p className="text-lg font-semibold text-[#1D1D1F] dark:text-white">{dataStats.workspaces}</p>
+              <p className="text-[11px] text-[#86868B]">工作区</p>
+            </div>
+            <div className="w-px h-8 bg-black/[0.1] dark:bg-white/[0.1]" />
+            <div className="text-center">
+              <p className="text-lg font-semibold text-[#1D1D1F] dark:text-white">{dataStats.total_files}</p>
+              <p className="text-[11px] text-[#86868B]">文件数</p>
+            </div>
+            <div className="w-px h-8 bg-black/[0.1] dark:bg-white/[0.1]" />
+            <div className="text-center">
+              <p className="text-lg font-semibold text-[#1D1D1F] dark:text-white">{dataStats.total_size_mb} MB</p>
+              <p className="text-[11px] text-[#86868B]">总大小</p>
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-3">
+          <button onClick={handleExport} disabled={exporting}
+            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-[#007AFF] dark:bg-[#0A84FF] text-white rounded-xl text-sm font-medium disabled:opacity-50">
+            {exporting ? '导出中...' : '导出全部数据'}
+          </button>
+          <button onClick={handleImport} disabled={importing}
+            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-black/[0.04] dark:bg-white/[0.08] text-[#1D1D1F] dark:text-white border border-black/[0.12] dark:border-white/[0.1] rounded-xl text-sm font-medium disabled:opacity-50">
+            {importing ? '导入中...' : '从备份导入'}
+          </button>
+        </div>
+
+        {dataMessage && (
+          <div className={`p-3 rounded-xl ${dataMessage.type === 'success' ? 'bg-[#34C759]/10' : 'bg-[#FF3B30]/10'}`}>
+            <p className={`text-xs ${dataMessage.type === 'success' ? 'text-[#34C759]' : 'text-[#FF3B30]'}`}>{dataMessage.text}</p>
+          </div>
+        )}
       </div>
 
       {/* ── 关于 ── */}

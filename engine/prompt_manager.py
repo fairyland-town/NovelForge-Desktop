@@ -135,6 +135,12 @@ class PromptManager:
         """
         if current_arc is not None and isinstance(current_arc, dict):
             current_arc = _to_obj(current_arc)
+        if volume_summaries and volume_summaries and isinstance(volume_summaries[0], dict):
+            volume_summaries = [_to_obj(v) for v in volume_summaries]
+        if novel_summary is not None and isinstance(novel_summary, dict):
+            novel_summary = _to_obj(novel_summary)
+        if arc_summaries and arc_summaries and isinstance(arc_summaries[0], dict):
+            arc_summaries = [_to_obj(a) for a in arc_summaries]
         blocks: list[str] = []
 
         # ── 全书级摘要（最高优先级） ──
@@ -2497,6 +2503,12 @@ class PromptManager:
         """
         if current_arc is not None and isinstance(current_arc, dict):
             current_arc = _to_obj(current_arc)
+        if volume_summaries and volume_summaries and isinstance(volume_summaries[0], dict):
+            volume_summaries = [_to_obj(v) for v in volume_summaries]
+        if novel_summary is not None and isinstance(novel_summary, dict):
+            novel_summary = _to_obj(novel_summary)
+        if arc_summaries and arc_summaries and isinstance(arc_summaries[0], dict):
+            arc_summaries = [_to_obj(a) for a in arc_summaries]
         blocks: list[str] = []
         remaining = memory_budget_tokens
 

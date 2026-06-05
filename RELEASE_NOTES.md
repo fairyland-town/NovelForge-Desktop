@@ -1,21 +1,71 @@
-# NovelForge v0.3.0 发行总结
+# NovelForge Desktop — 发行记录
+
+---
+
+## v0.3.0
+
+**发布日期：** 2026-06-04
+**构建环境：** Windows 10 / Python 3.12 / Node.js / Rust (Tauri v2)
+
+### 新增
+
+- **伏笔管理系统** — 全生命周期伏笔追踪
+  - 后端：`foreshadowing_service.py`（578 行），融合 CRUD、AI 检测、提取、回收推荐、prompt 注入、提醒为一体
+  - 前端：`ForeshadowingPage.tsx` 专用管理页面 + `ForeshadowingPanel.tsx` 可复用面板组件
+  - 数据模型：`shared/schemas.py` 新增 `Foreshadowing` Pydantic 模型（支持 open / partially_resolved / resolved / abandoned 四种状态，small / medium / large 三级规模）
+  - 章节保存时自动提取伏笔（Jaccard 相似度去重）
+  - 伏笔回收提醒：根据规模自动设定提醒阈值（小 30 章 / 中 50 章 / 大 100 章）
+  - 章节生成 prompt 自动注入未回收伏笔列表 + 回收提醒
+
+- **语义检索引擎** — `engine/semantic_search.py`
+  - 基于 ChromaDB 的章节向量检索，支撑 500+ 章超长篇小说
+  - 支持增量索引、余弦相似度查询
+  - 提供 `build_smart_context_from_fragments()` 工具函数用于 prompt 上下文注入
+
+- **状态变更单次提取** — `state_extraction_service.py`
+  - 单次 LLM 调用同时提取角色状态变更和伏笔更新，避免多次调用
+
+- **卷弧续写页面** — `ArcContinuationPage.tsx`
+  - 初始大纲故事弧全部完成后，可创建新故事弧无缝衔接
+
+- **时间线面板** — `TimelinePanel.tsx`
+  - 玻璃拟态风格，水平卡片流，虚拟滚动，支持移动端
+
+- **章节审核面板** — `ChaptersReviewPanel.tsx`
+  - 横向卡片流 + 虚拟滚动的审核控制台
+
+- **通用 UI 组件** — 新增 Dialog / Input / Select / Tabs / Textarea / Tooltip
+
+- **侧边栏导航更新** — 新增「伏笔管理」入口（Eye 图标）
+
+### 优化
+
+- `generation_service.py` 集成伏笔上下文注入和语义检索
+- `chapter_reviewer.py` 五维度独立审核（弧线对齐 / 连续性 / 剧情漏洞 / 角色一致性 / 过渡自然度）
+- `consistency_validator.py` 异步后生成一致性校验
+- `smart_context.py` 基于关键词的时间线条目检索
+
+### 架构
+
+- `engine/` 新增 `semantic_search.py`（ChromaDB 依赖）、`prompt_versions/` 目录
+- `backend/services/` 新增 `foreshadowing_service.py`
+- `backend/services/generation_service.py` 大幅重写（129K，集成伏笔注入 + 语义检索 + 卷弧管理）
+- `shared/schemas.py` 新增 `Foreshadowing`、`ArcSummary`、`ArcPhase`、`Volume`、`StoryArc` 等模型
+- `frontend/src/pages/` 新增 `ForeshadowingPage.tsx`、`ArcContinuationPage.tsx`
+- `frontend/src/components/` 新增 `ForeshadowingPanel.tsx`、`NovelTitleBanner.tsx`
+- `frontend/src/components/steps/` 大幅重写 `ChapterStep.tsx`（73K，集成时间线 + 审核面板）、`StyleStep.tsx`（60K，新增预设卡片 + 灵感骰子）、`CharacterStep.tsx`、`PlotStep.tsx`、`WorldStep.tsx`
+- `frontend/src/components/steps/` 新增 `ChaptersReviewPanel.tsx`（横向卡片流审核控制台）、`TimelinePanel.tsx`（玻璃拟态时间线）
+- `frontend/src/components/ui/` 新增 Dialog / Input / Select / Tabs / Textarea / Tooltip
+- `backend/data/foreshadowing_registry.py` 已删除，功能合并至 `foreshadowing_service.py`
+- `backend/services/auto_summary_refresh.py` 已删除
+- `backend/run_celery.bat`、`backend/setup_and_run_api.bat` 已删除
+
+---
+
+## v0.2.0
 
 **发布日期：** 2026-05-30
 **构建环境：** Windows 10 / Python 3.12 / Node.js / Rust (Tauri v2)
-
----
-
-## 发行文件
-
-| 文件 | 大小 | 说明 |
-|------|------|------|
-| `NovelForge_0.2.0_x64-setup.exe` | 299 MB | NSIS 安装包（推荐） |
-| `NovelForge_0.2.0_x64_en-US.msi` | 300 MB | MSI 安装包 |
-| `novelforge-server-x86_64-pc-windows-msvc.exe` | 298 MB | 独立后端（备用） |
-
----
-
-## 版本变更
 
 ### 新增
 - 首次启动自动复制 `.env` 模板到 exe 目录（可写位置）
@@ -36,16 +86,16 @@
 
 ---
 
-## 构建流程（下次发行参考）
+## 构建流程（通用参考）
 
 ### 前置准备
 ```
 项目结构：
-d:\desktop\version\
+d:\desktop\NovelForge-Desktop\
 ├── backend/          # Python 后端（FastAPI + PyInstaller）
 ├── frontend/         # React + Tauri 前端
 │   └── src-tauri/    # Rust 壳 + sidecar 配置
-├── engine/           # LLM 客户端、Prompt 管理
+├── engine/           # LLM 客户端、Prompt 管理、语义检索
 ├── releases/         # 发行文件输出目录
 │   └── v{版本号}/
 └── build_backup/     # 临时备份目录（构建后删除）
@@ -154,12 +204,13 @@ rm -rf build_backup
 - PyInstaller 模式：exe 目录/data/workspaces/{workspace}/{novel_title}/
 - 开发模式：backend/data/workspaces/{workspace}/{novel_title}/
 - `.storage_config.json` 可自定义存储根目录
+- 伏笔数据：{workspace}/{novel_title}/foreshadowing.json
 
 ---
 
 ## 发行检查清单
 
-- [ ] 版本号 4 处全部更新
+- [ ] 版本号 4 处全部更新（package.json / Cargo.toml / tauri.conf.json / SettingsPage.tsx）
 - [ ] `.env` 不含真实 API Key
 - [ ] `backend/data/workspaces/` 不含用户数据
 - [ ] `backend/data/_migration_backup/` 已清空
@@ -173,3 +224,4 @@ rm -rf build_backup
 - [ ] 存储路径修改正常
 - [ ] 关于页面版本号正确
 - [ ] 后端无控制台窗口弹出
+- [ ] ChromaDB 可选依赖未打包（未安装时语义检索自动降级，不影响核心功能）

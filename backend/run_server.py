@@ -25,9 +25,9 @@ if getattr(sys, 'frozen', False):
 def _load_env_file():
     """按优先级查找并加载 .env 文件。"""
     candidates = [
-        base_dir / ".env",                              # sidecar 同目录
-        Path(__file__).parent / ".env",                  # 源码 backend 目录
-        Path(__file__).parent.parent / ".env",           # 项目根目录
+        Path(__file__).parent.parent / ".env",           # 项目根目录（优先）
+        base_dir / ".env",                              # sidecar 同目录（打包后）
+        Path(__file__).parent / ".env",                  # 源码 backend 目录（兜底）
     ]
     # PyInstaller 打包时会把 .env 放到 _MEIPASS
     if getattr(sys, '_MEIPASS', None):

@@ -2,18 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
  checkArcResolution,
+ exportChapterTxt,
  fetchChapterContent,
+ fetchChapterFromOutlineStream,
+ fetchChapterMetadata,
  fetchChapterStream,
  generateArcsForVolume,
  generateArcSummary,
  generateBatchExpand,
  generateBatchOutlines,
- generateChapterFromOutline,
  generateChapterOutline,
  generateNovelSummary,
- generateTimelineUpdate,
  generateVolumeSummary,
  reviewChapter,
+ saveChapterContent,
 } from '../../services/api'
 import { useGenerationStore, restoreChapterBackup } from '../../stores/generationStore'
 import { getApiBase } from '../../lib/tauri'
@@ -24,6 +26,8 @@ import Loading from '../common/Loading'
 import type { Chapter, ChapterOutline, ReviewResult, StoryArc } from '../../types'
 import TimelinePanel from './TimelinePanel'
 import ChaptersReviewPanel from './ChaptersReviewPanel'
+import { Input } from '../ui/input'
+import { Textarea } from '../ui/textarea'
 
 interface Props {
  onBack: () => void
@@ -54,6 +58,7 @@ export default function ChapterStep({ onBack }: Props) {
   volumes, setVolumes,
   isCompleting, isCompleted,
   setCompleting, setCompleted,
+  loadForeshadowingFromBackend,
  } = useGenerationStore()
 
  /* ── 初始化迁移：已有 chapter 但未加入 chapters[] ── */
@@ -61,7 +66,7 @@ export default function ChapterStep({ onBack }: Props) {
   if (chapter && chapter.content) {
    const exists = chapters.some((c) => c.chapter_number === chapter.chapter_number)
    if (!exists) {
-    addChapter(chapter)
+    addChapter(chapter, true)
    }
   }
  }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -112,8 +117,108 @@ export default function ChapterStep({ onBack }: Props) {
    ? timeline[timeline.length - 1].chapter_number + 1
    : 1
  const [chapterNum, setChapterNum] = useState(initialChapterNum)
- const [prevSummary, setPrevSummary] = useState('')
+ const storeChapterPrevSummary = useGenerationStore((s) => s.chapter_prev_summary)
+ const [prevSummary, setPrevSummary] = useState(() => {
+  if (storeChapterPrevSummary) return storeChapterPrevSummary
+  if (timeline.length > 0) return timeline[timeline.length - 1].summary
+  return ''
+ })
+ // 同步 prevSummary 变更回 store（持久化用）
+ const setChapterPrevSummary = useGenerationStore((s) => s.setChapterPrevSummary)
+ useEffect(() => {
+  setChapterPrevSummary(prevSummary)
+ }, [prevSummary, setChapterPrevSummary])
  const [error, setError] = useState('')
+
+ /* ── 编辑器本地状态（与 store.chapter 解耦） ── */
+ // 优先从 store.chapter 读取，其次从 localStorage 备份恢复
+ const [editorContent, setEditorContent] = useState(() => {
+  if (chapter?.content) return chapter.content
+  const backup = restoreChapterBackup(chapter?.chapter_number ?? initialChapterNum)
+  return backup?.content ?? ''
+ })
+ const [editorTitle, setEditorTitle] = useState(() => {
+  if (chapter?.title) return chapter.title
+  const backup = restoreChapterBackup(chapter?.chapter_number ?? initialChapterNum)
+  return backup?.title ?? `第 ${initialChapterNum} 章`
+ })
+
+ /* ── 编辑器内容变更时，防抖同步到 store（页面切换后不丢失） ── */
+ const syncTimerRef = useRef<ReturnType<typeof setTimeout>>()
+ useEffect(() => {
+  if (!editorContent && !editorTitle) return
+  clearTimeout(syncTimerRef.current)
+  syncTimerRef.current = setTimeout(() => {
+   setChapter({
+    id: chapter?.id ?? crypto.randomUUID(),
+    plot_id: chapter?.plot_id ?? plot?.id ?? '',
+    act_order: chapter?.act_order ?? null,
+    arc_id: chapter?.arc_id ?? null,
+    volume_order: chapter?.volume_order ?? null,
+    chapter_number: chapterNum,
+    title: editorTitle || `第 ${chapterNum} 章`,
+    content: editorContent,
+    word_count: editorContent.length,
+    summary: chapter?.summary ?? null,
+    status: chapter?.status ?? 'draft',
+    version: chapter?.version ?? 1,
+    created_at: chapter?.created_at ?? new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+   }, true)
+  }, 500)
+  return () => clearTimeout(syncTimerRef.current)
+ }, [editorContent, editorTitle, chapterNum]) // eslint-disable-line react-hooks/exhaustive-deps
+
+ /** 编辑器是否正在从后端加载章节内容 */
+ const [editorLoading, setEditorLoading] = useState(false)
+ /** 跳过首次 mount 时的 useEffect（初始值已由 useState 设置） */
+ const editorInitRef = useRef(true)
+ /** 生成完成后跳过 useEffect 对后端的重新拉取，避免竞态清空编辑器 */
+ const skipNextChaptersEffect = useRef(false)
+
+ /** 切换章节序号时，自动加载对应章节内容到编辑器 */
+ useEffect(() => {
+  // 首次 mount：跳过，初始值已由 useState 设置
+  if (editorInitRef.current) {
+   editorInitRef.current = false
+   return
+  }
+  // 生成完成后 setChapter 触发的 chapters 变更：跳过，编辑器内容已由生成 handler 直接设置
+  if (skipNextChaptersEffect.current) {
+   skipNextChaptersEffect.current = false
+   return
+  }
+
+  // 如果 store 中已有当前章节的内容（未保存的草稿），不要用后端数据覆盖
+  if (chapter && chapter.chapter_number === chapterNum && chapter.content) {
+   return
+  }
+
+  // 无论 chapters 数组中是否存在，都尝试从后端加载章节内容
+  setEditorLoading(true)
+  fetchChapterContent(chapterNum).then((data) => {
+   if (data) {
+    // 后端有该章节：加载内容到编辑器
+    setEditorContent((data as unknown as Chapter).content || '')
+    setEditorTitle((data as unknown as Chapter).title || `第 ${chapterNum} 章`)
+    // 同步更新 chapters 数组（如果不存在则添加）
+    const chapterData = data as unknown as Chapter
+    if (!chapters.find((c) => c.chapter_number === chapterNum)) {
+     addChapter(chapterData, true)
+    }
+   } else {
+    // 后端没有该章节：清空编辑器，准备新建
+    setEditorContent('')
+    setEditorTitle(`第 ${chapterNum} 章`)
+   }
+  }).catch(() => {
+   // 加载失败：清空编辑器
+   setEditorContent('')
+   setEditorTitle(`第 ${chapterNum} 章`)
+  }).finally(() => {
+   setEditorLoading(false)
+  })
+ }, [chapterNum]) // eslint-disable-line react-hooks/exhaustive-deps
 
  /* ── 移动端 Tab ──────────────── */
  const [mobileTab, setMobileTab] = useState<'editor' | 'timeline' | 'review'>('editor')
@@ -131,10 +236,12 @@ export default function ChapterStep({ onBack }: Props) {
 
  /* ── 记忆提取状态 ───────────── */
  const [savingMemory, setSavingMemory] = useState(false)
- /** 从持久化 timeline 推导当前章节是否已保存（而非依赖本地状态，防止刷新后回退） */
- const chapterSaved = chapter
-  ? timeline.some((t) => t.chapter_number === chapter.chapter_number)
-  : false
+ /** 当前章节序号是否已保存到 timeline（元数据提取完成后为 true） */
+ const chapterSaved = timeline.some((t) => t.chapter_number === chapterNum)
+ /** 当前章节内容是否已保存到后端（从已持久化的 chapters[] 派生，组件重挂载不丢失） */
+ const chapterContentSaved = chapters.some((c) => c.chapter_number === chapterNum)
+ /** 标记当前章节是否由 AI 生成（用于区分：仅 AI 生成后才触发审核） */
+ const isAiGeneratedRef = useRef(false)
 
  /* ── 章节审核状态 ───────────── */
  const [reviewing, setReviewing] = useState(false)
@@ -194,8 +301,10 @@ export default function ChapterStep({ onBack }: Props) {
 
   try {
    const store = useGenerationStore.getState()
-   const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
-   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: arcs.slice(currentArcIndex + 1).every(a => a.status === 'completed') } : null
+   const storeArcs = store.arcs
+   const storeArcIdx = store.currentArcIndex
+   const currentArcRaw = storeArcs.length > 0 && storeArcIdx < storeArcs.length ? storeArcs[storeArcIdx] : null
+   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: storeArcs.slice(storeArcIdx + 1).every(a => a.status === 'completed') } : null
    const outline = await generateChapterOutline(
     world,
     characters,
@@ -231,41 +340,72 @@ export default function ChapterStep({ onBack }: Props) {
   setStreaming(true)
   setStreamContent('')
   setStreamTitle('')
+  streamContentRef.current = ''
+
+  const store = useGenerationStore.getState()
+  const storeArcs = store.arcs
+  const storeArcIdx = store.currentArcIndex
+  const currentArcRaw = storeArcs.length > 0 && storeArcIdx < storeArcs.length ? storeArcs[storeArcIdx] : null
+  const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: storeArcs.slice(storeArcIdx + 1).every(a => a.status === 'completed') } : null
 
   try {
-   const store = useGenerationStore.getState()
-   const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
-   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: arcs.slice(currentArcIndex + 1).every(a => a.status === 'completed') } : null
-   const result = await generateChapterFromOutline(
+   await fetchChapterFromOutlineStream(
     world,
     characters,
     plot,
     prevSummary.trim(),
     chapterNum,
     chapterOutline,
+    {
+     onChunk: (text: string) => {
+      setStreamContent((prev) => {
+       const next = prev + text
+       streamContentRef.current = next
+       return next
+      })
+     },
+     onDone: (title: string, wordCount: number) => {
+      setStreaming(false)
+      setGenerating(false)
+      const content = streamContentRef.current
+      isAiGeneratedRef.current = true // 标记为 AI 生成，审核仅在此时触发
+      skipNextChaptersEffect.current = true
+      setChapter({
+       plot_id: plot.id,
+       chapter_number: chapterNum,
+       title,
+       content,
+       word_count: wordCount,
+       status: 'completed',
+      } as Chapter, true)
+      setEditorContent(content)
+      setEditorTitle(title)
+
+      /* ── 🎬 导演加戏成功反馈 ── */
+      if (temp_injection?.trim()) {
+       setShowSuccessBadge(true)
+       setTempInjection('')
+       setTimeout(() => setShowSuccessBadge(false), 3000)
+      }
+     },
+     onError: (message: string) => {
+      setStreaming(false)
+      setGenerating(false)
+      setError(message)
+     },
+    },
     generationConfig.target_total_chapters,
     generationConfig.words_per_chapter,
     style ?? undefined,
     timeline,
-    temp_injection, // ← 传递导演加戏指令
+    temp_injection,
     store.volumeSummaries,
     store.novelSummary,
     store.arcSummaries,
     currentArc,
    )
-   setStreamContent(result.content)
-   setStreamTitle(result.title)
-   setStreaming(false)
-   setGenerating(false)
-   setChapter(result)
-
-   /* ── 🎬 导演加戏成功反馈 ── */
-   if (temp_injection?.trim()) {
-    setShowSuccessBadge(true)
-    setTempInjection('') // 清空加戏框
-    setTimeout(() => setShowSuccessBadge(false), 3000)
-   }
   } catch (e: unknown) {
+   if ((e as Error).name === 'AbortError') return
    setStreaming(false)
    setGenerating(false)
    setError(e instanceof Error ? e.message : '扩写生成失败')
@@ -283,8 +423,10 @@ export default function ChapterStep({ onBack }: Props) {
 
   try {
    const store = useGenerationStore.getState()
-   const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
-   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: arcs.slice(currentArcIndex + 1).every(a => a.status === 'completed') } : null
+   const storeArcs = store.arcs
+   const storeArcIdx = store.currentArcIndex
+   const currentArcRaw = storeArcs.length > 0 && storeArcIdx < storeArcs.length ? storeArcs[storeArcIdx] : null
+   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: storeArcs.slice(storeArcIdx + 1).every(a => a.status === 'completed') } : null
    const outlines = await generateBatchOutlines(
     world, characters, plot,
     chapterNum, batchSize, prevSummary.trim(),
@@ -316,8 +458,10 @@ export default function ChapterStep({ onBack }: Props) {
 
   try {
    const store = useGenerationStore.getState()
-   const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
-   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: arcs.slice(currentArcIndex + 1).every(a => a.status === 'completed') } : null
+   const storeArcs = store.arcs
+   const storeArcIdx = store.currentArcIndex
+   const currentArcRaw = storeArcs.length > 0 && storeArcIdx < storeArcs.length ? storeArcs[storeArcIdx] : null
+   const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: storeArcs.slice(storeArcIdx + 1).every(a => a.status === 'completed') } : null
 
    let allChapters: Chapter[] = []
    let currentContent = '' // 当前章节的流式内容
@@ -338,7 +482,8 @@ export default function ChapterStep({ onBack }: Props) {
       setStreamContent(currentContent)
      },
      onChapterDone: (chapter) => {
-      addChapter(chapter)
+      skipNextChaptersEffect.current = true
+      addChapter(chapter, true)
       allChapters = [...allChapters, chapter]
       // 章节完成，显示该章完整内容 + 后续章节进度
       let display = ''
@@ -369,7 +514,10 @@ export default function ChapterStep({ onBack }: Props) {
    if (allChapters.length > 0) {
     const lastChapter = allChapters[allChapters.length - 1]
     setChapterNum(lastChapter.chapter_number + 1)
-    setChapter(lastChapter)
+    skipNextChaptersEffect.current = true
+    setChapter(lastChapter, true)
+    setEditorContent(lastChapter.content)
+    setEditorTitle(lastChapter.title)
     setPrevSummary(lastChapter.summary || '')
     // 最终显示所有章节正文
     let display = `🎉 批量扩写完成！共 ${allChapters.length} 章\n\n`
@@ -403,8 +551,10 @@ export default function ChapterStep({ onBack }: Props) {
   aborterRef.current = controller
 
   const store = useGenerationStore.getState()
-  const currentArcRaw = arcs.length > 0 && currentArcIndex < arcs.length ? arcs[currentArcIndex] : null
-  const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: arcs.slice(currentArcIndex + 1).every(a => a.status === 'completed') } : null
+  const storeArcs = store.arcs
+  const storeArcIdx = store.currentArcIndex
+  const currentArcRaw = storeArcs.length > 0 && storeArcIdx < storeArcs.length ? storeArcs[storeArcIdx] : null
+  const currentArc = currentArcRaw ? { ...currentArcRaw, is_last_arc: storeArcs.slice(storeArcIdx + 1).every(a => a.status === 'completed') } : null
 
   try {
    await fetchChapterStream(
@@ -425,14 +575,19 @@ export default function ChapterStep({ onBack }: Props) {
       setStreaming(false)
       setGenerating(false)
       const content = streamContentRef.current
+      isAiGeneratedRef.current = true // 标记为 AI 生成，审核仅在此时触发
+      skipNextChaptersEffect.current = true
       setChapter({
        plot_id: plot.id,
        chapter_number: chapterNum,
        title,
        content,
        word_count: wordCount,
-       status: 'drafting',
-      } as Chapter)
+       status: 'completed',
+      } as Chapter, true)
+       // 同步更新编辑器本地状态
+       setEditorContent(content)
+       setEditorTitle(title)
      },
      onError: (message: string) => {
       setStreaming(false)
@@ -443,10 +598,12 @@ export default function ChapterStep({ onBack }: Props) {
     style ?? undefined,
     timeline,
     generationConfig.target_total_chapters,
+    generationConfig.words_per_chapter,
     store.volumeSummaries,
     store.novelSummary,
     store.arcSummaries,
     currentArc,
+    store.temp_injection,
    )
   } catch (e: unknown) {
    if ((e as Error).name === 'AbortError') return
@@ -456,33 +613,90 @@ export default function ChapterStep({ onBack }: Props) {
   }
  }
 
- const handleChange = (key: keyof Chapter, value: Chapter[keyof Chapter]) => {
-  updateChapter(key, value)
- }
+ // handleChange 已移除：编辑器直接操作本地 editorContent/editorTitle
 
  /* ── 确认并保存本章 → 记忆提取 ── */
  const handleSaveAndExtractMemory = useCallback(async () => {
-  if (!chapter || !world || !chapter.content) return
+  if (!editorContent || !world) return
+  isAiGeneratedRef.current = false // 手动保存，不是 AI 生成 → 审核不触发
   setSavingMemory(true)
   setError('')
 
   try {
-   // 先将本章加入已生成章节列表
-   addChapter(chapter)
+   // 从编辑器状态构建 chapter 对象，以 chapterNum 为索引
+   const ch: Chapter = {
+    id: crypto.randomUUID(),
+    plot_id: plot?.id ?? '',
+    act_order: null,
+    arc_id: null,
+    volume_order: null,
+    chapter_number: chapterNum,
+    title: editorTitle || `第 ${chapterNum} 章`,
+    content: editorContent,
+    word_count: editorContent.length,
+    summary: null,
+    status: 'completed',
+    version: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+   }
 
-   const entry = await generateTimelineUpdate(
-    chapter.content,
-    chapter.chapter_number,
-    world,
-    characters,
-   )
-   addTimelineEntry(entry)
-   setPrevSummary(entry.summary)
+   // 1. 先确保 POST 到达后端（触发 _extract_and_update_state 后台任务）
+   await saveChapterContent(chapterNum, ch)
+   // 2. 再更新本地 store（skipSave=true，不重复发 POST）
+   skipNextChaptersEffect.current = true
+   setChapter(ch, true)
+
+   // 导出章节为 txt 文件
+   exportChapterTxt(chapterNum, ch).catch((e) => { console.warn(`第 ${chapterNum} 章导出 TXT 失败:`, e) })
+
+   // 轮询后台元数据缓存（后台 LLM 提取通常需要 15~90 秒，给足 120 秒窗口）
+   let metadata: Record<string, unknown> | null = null
+   const maxAttempts = 40
+   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await new Promise((r) => setTimeout(r, 3000))
+    metadata = await fetchChapterMetadata(chapterNum)
+    if (metadata) break
+    if (attempt > 0 && attempt % 5 === 0) {
+     console.info(`[元数据提取] 第 ${chapterNum} 章等待中... (${attempt * 3}s/${maxAttempts * 3}s)`)
+    }
+   }
+
+   if (metadata) {
+    // 后端已标准化，直接使用扁平字段
+    const entry = {
+     chapter_number: chapterNum,
+     summary: (metadata.summary as string) || '',
+     state_changes: (metadata.state_changes as string) || '',
+     scene_location: (metadata.scene_location as string) || '',
+     emotional_state: (metadata.emotional_state as string) || '',
+     cliffhanger: (metadata.cliffhanger as string) || '',
+     pending_actions: (metadata.pending_actions as string) || '',
+     tension_level: (metadata.tension_level as number) || 3,
+    }
+    addTimelineEntry(entry)
+    // structured_prev_summary 兼容：字符串 / 对象 / 缺失
+    const rawPrev = metadata.structured_prev_summary
+    let prevText: string
+    if (typeof rawPrev === 'string') {
+     prevText = rawPrev
+    } else if (rawPrev && typeof rawPrev === 'object') {
+     prevText = Object.values(rawPrev as Record<string, string>).filter(Boolean).join('\n')
+    } else {
+     prevText = entry.summary
+    }
+    setPrevSummary(prevText)
+    // 后端已更新伏笔注册表，同步刷新到前端 store
+    await loadForeshadowingFromBackend()
+   } else {
+    // 元数据提取失败，通知用户但不阻塞流程
+    console.warn(`第 ${chapterNum} 章元数据提取超时，时间线和伏笔未更新。可手动重新保存章节触发提取。`)
+   }
 
    // ── 自动触发卷级摘要（每 10 章） ──
    const store = useGenerationStore.getState()
    const tl = store.timeline
-   const chNum = chapter.chapter_number
+   const chNum = chapterNum
 
    if (chNum > 0 && chNum % 10 === 0) {
     const volNum = Math.ceil(chNum / 10)
@@ -495,6 +709,16 @@ export default function ChapterStep({ onBack }: Props) {
       summary: t.summary,
       state_changes: t.state_changes,
      }))
+
+    // 检查是否有缺失的章节（元数据提取失败）
+    const coveredChapters = new Set(chapterSummaries.map((s) => s.chapter_number))
+    const missingChapters: number[] = []
+    for (let i = startCh; i <= endCh; i++) {
+     if (!coveredChapters.has(i)) missingChapters.push(i)
+    }
+    if (missingChapters.length > 0) {
+     console.warn(`卷 ${volNum} 摘要：以下章节元数据缺失，摘要可能不完整: ${missingChapters.join(', ')}`)
+    }
 
     if (chapterSummaries.length >= 5) {
      try {
@@ -680,9 +904,9 @@ export default function ChapterStep({ onBack }: Props) {
   } finally {
    setSavingMemory(false)
   }
- }, [chapter, world, characters, plot, timeline, addTimelineEntry, addChapter, addVolumeSummary, setNovelSummary, arcs, currentArcIndex, arcSummaries, addArc, updateArc, setCurrentArcIndex, addArcSummary, updateChapter, setCompleted])
+ }, [editorContent, editorTitle, chapterNum, world, characters, plot, setChapter, addTimelineEntry, addVolumeSummary, setNovelSummary, arcSummaries, addArc, updateArc, setCurrentArcIndex, addArcSummary, updateChapter, setCompleted, generationConfig])
 
- /* ── 章节审核 ─────────────────── */
+ /* ── 章节审核+一致性校验（合并调用） ─────────────────── */
  const handleReviewChapter = useCallback(async () => {
   if (!chapter?.content || !world) return
   setReviewing(true)
@@ -698,7 +922,12 @@ export default function ChapterStep({ onBack }: Props) {
    const arcContext = currentArcRaw
     ? `弧线「${currentArcRaw.title}」核心冲突：${currentArcRaw.core_conflict}\n预期结局：${currentArcRaw.resolution}`
     : ''
-   // 角色状态（简化，从 world rules 推导）
+   // 近期时间线
+   const recentTimeline = timeline
+    .slice(-5)
+    .map((t) => `第${t.chapter_number}章：${t.summary}${t.state_changes ? ' | ' + t.state_changes : ''}`)
+    .join('\n')
+   // 世界观规则
    const worldRules = world.core_rules || ''
    const result = await reviewChapter(
     chapter.content,
@@ -707,8 +936,10 @@ export default function ChapterStep({ onBack }: Props) {
     arcContext,
     '',
     worldRules,
+    recentTimeline,
    )
-   setReviewResult(result)
+   // 合并后返回 {review, consistency}，取 review 部分展示
+   setReviewResult(result.review)
    setReviewPanelOpen(true)
   } catch {
    // 审核失败不阻塞流程
@@ -721,23 +952,45 @@ export default function ChapterStep({ onBack }: Props) {
  /* ── 章节审核：生成完成后自动触发（受设置开关控制） ── */
  const reviewTriggeredRef = useRef<number>(0)
  useEffect(() => {
-  if (reviewEnabled && chapter?.content && chapter.chapter_number !== reviewTriggeredRef.current && !chapterSaved) {
+  if (reviewEnabled && isAiGeneratedRef.current && chapter?.content && chapter.chapter_number !== reviewTriggeredRef.current) {
    reviewTriggeredRef.current = chapter.chapter_number
+   isAiGeneratedRef.current = false // 消费掉标记，防止重复触发
    handleReviewChapter()
   }
- }, [reviewEnabled, chapter?.content, chapter?.chapter_number, chapterSaved, handleReviewChapter])
+ }, [reviewEnabled, chapter?.content, chapter?.chapter_number, handleReviewChapter])
 
  /* ── 生成下一章 ────────────── */
  const handleNextChapter = () => {
+  // 先保存当前章节到后端（触发元数据提取，不等结果）
+  const curContent = editorContent
+  const curTitle = editorTitle
+  const curNum = chapterNum
+  if (curContent && world && !chapterSaved) {
+   const ch: Chapter = {
+    id: crypto.randomUUID(),
+    plot_id: plot?.id ?? '',
+    act_order: null,
+    arc_id: null,
+    volume_order: null,
+    chapter_number: curNum,
+    title: curTitle || `第 ${curNum} 章`,
+    content: curContent,
+    word_count: curContent.length,
+    summary: null,
+    status: 'completed',
+    version: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+   }
+   saveChapterContent(curNum, ch).catch(() => {})
+  }
   setChapter(null)
   setChapterOutline(null)
+  skipNextChaptersEffect.current = false
   setChapterNum((n) => n + 1)
-  setPrevSummary((prev) => {
-   if (!prev && timeline.length > 0) {
-    return timeline[timeline.length - 1].summary
-   }
-   return prev
-  })
+  if (timeline.length > 0) {
+   setPrevSummary(timeline[timeline.length - 1].summary)
+  }
   setStreamContent('')
   setStreamTitle('')
   setShowSuccessBadge(false)
@@ -746,8 +999,7 @@ export default function ChapterStep({ onBack }: Props) {
   setReviewPanelOpen(false)
  }
 
- const displayContent = streaming ? streamContent : (chapter?.content ?? '')
- const displayTitle = streaming ? streamTitle : (chapter?.title ?? `第 ${chapterNum} 章`)
+ // displayContent/displayTitle 已移除：编辑器直接使用 editorContent/editorTitle
 
  /* ── 计算进度提示（智能完结 + 弧线感知） ── */
  const progressTip = (() => {
@@ -879,9 +1131,10 @@ export default function ChapterStep({ onBack }: Props) {
        <label className="text-sm font-medium text-gray-600 dark:text-white/70 w-32 shrink-0">
         单章目标字数
        </label>
-       <input
+       <Input
+        inputSize="sm"
         type="number"
-        className="w-40 border border-gray-300 dark:border-white/[0.1] rounded-lg p-2 text-sm focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+        className="w-40"
         min={500}
         max={50000}
         value={generationConfig.words_per_chapter}
@@ -964,9 +1217,10 @@ export default function ChapterStep({ onBack }: Props) {
       <label className="block text-sm font-medium text-gray-700 dark:text-white/80 mb-1">
        章节序号
       </label>
-      <input
+      <Input
+       inputSize="sm"
        type="number"
-       className="w-24 border border-gray-300 dark:border-white/[0.1] rounded-lg p-2.5 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+       className="w-24"
        min={1}
        value={chapterNum}
        onChange={(e) => setChapterNum(Math.max(1, Number(e.target.value)))}
@@ -977,8 +1231,7 @@ export default function ChapterStep({ onBack }: Props) {
       <label className="block text-sm font-medium text-gray-700 dark:text-white/80 mb-1">
        前文概要（可选，用于防止断层）
       </label>
-      <textarea
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded-lg p-3 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none resize-none"
+      <Textarea
        rows={2}
        placeholder="上一章发生了什么..."
        value={prevSummary}
@@ -1063,15 +1316,15 @@ export default function ChapterStep({ onBack }: Props) {
              <div key={idx} className="flex gap-2 items-start bg-white dark:bg-[#2C2C2E] rounded-lg p-3 border border-indigo-100 dark:border-[#0A84FF]/[0.15] shadow-sm">
               <span className="text-xs font-bold text-indigo-400 mt-1.5 shrink-0 w-6">#{item.order}</span>
               <div className="flex-1 space-y-1">
-               <input
-                className="w-full border border-gray-200 dark:border-white/[0.08] rounded px-2 py-1 text-sm focus:ring-2 focus:ring-indigo-300 focus:outline-none"
+               <Input
+                inputSize="sm"
                 value={item.title}
                 onChange={(e) => updateChapterOutlineItem(idx, { title: e.target.value })}
                 placeholder="小节标题"
                 disabled={locked}
                />
-               <textarea
-                className="w-full border border-gray-200 dark:border-white/[0.08] rounded px-2 py-1 text-xs focus:ring-2 focus:ring-indigo-300 focus:outline-none resize-none"
+               <Textarea
+                className="text-xs"
                 rows={2}
                 value={item.description}
                 onChange={(e) => updateChapterOutlineItem(idx, { description: e.target.value })}
@@ -1098,8 +1351,7 @@ export default function ChapterStep({ onBack }: Props) {
 
           <div>
            <label className="block text-xs font-medium text-amber-700 mb-1">🎬 导演临时加戏（可选）</label>
-           <textarea
-            className="w-full border border-amber-200 dark:border-[#FF9500]/[0.2] rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-amber-400 focus:outline-none resize-none bg-amber-50 dark:bg-[#FF9500]/[0.08]"
+           <Textarea
             rows={2}
             placeholder="例如：让男二号意外发现一件神秘法器..."
             value={temp_injection ?? ''}
@@ -1206,19 +1458,22 @@ export default function ChapterStep({ onBack }: Props) {
 
     {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
 
-    {/* ── 正文输出 / 编辑区域 ── */}
-    {(streaming || chapter) && (
+    {/* ── 正文输出 / 编辑区域（始终显示，删除章节后可直接编辑） ── */}
+     {editorLoading && (
+      <div className="mt-6 px-4 py-3 border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg bg-indigo-50/30 dark:bg-[#0A84FF]/[0.04]">
+       <Loading mini text={`正在加载第 ${chapterNum} 章内容…`} />
+      </div>
+     )}
      <div className="mt-6 border border-gray-200 dark:border-white/[0.08] rounded-lg p-4 bg-gray-50 dark:bg-white/[0.04] space-y-3">
       <div>
        <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-0.5">章节标题</label>
-       <input
-        className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
-        value={displayTitle}
+       <Input
+        value={streaming ? streamTitle : editorTitle}
         onChange={(v) => {
          setStreamTitle(v.target.value)
-         handleChange('title', v.target.value)
+         setEditorTitle(v.target.value)
         }}
-        readOnly={streaming || locked}
+        readOnly={streaming || locked || editorLoading}
        />
       </div>
 
@@ -1233,25 +1488,24 @@ export default function ChapterStep({ onBack }: Props) {
         ref={textareaRef}
         className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none font-mono leading-relaxed"
         rows={16}
-        value={displayContent}
-        onChange={(v) => handleChange('content', v.target.value)}
-        readOnly={streaming || locked}
+        value={streaming ? streamContent : editorContent}
+        onChange={(v) => setEditorContent(v.target.value)}
+        readOnly={streaming || locked || editorLoading}
        />
       </div>
 
       <div className="flex items-center justify-between">
        <p className="text-xs text-gray-400 dark:text-[#98989D]/70">
-        字数：{displayContent.length}
+        字数：{(streaming ? streamContent : editorContent).length}
         {streaming && '（流式传输中，实时累加）'}
-        {!streaming && chapter && generationConfig.words_per_chapter > 0 && (
-         <span className={displayContent.length < generationConfig.words_per_chapter * 0.7 ? ' text-red-400' : ' text-green-500'}>
+        {!streaming && generationConfig.words_per_chapter > 0 && (
+         <span className={(streaming ? streamContent : editorContent).length < generationConfig.words_per_chapter * 0.7 ? ' text-red-400' : ' text-green-500'}>
           {' '}/ 目标 {generationConfig.words_per_chapter}
          </span>
         )}
        </p>
       </div>
      </div>
-    )}
 
     {/* ── 章节审核结果面板 ── */}
     {reviewing && (
@@ -1368,23 +1622,21 @@ export default function ChapterStep({ onBack }: Props) {
        ← 返回
       </button>
 
-      {/* 确认并保存本章 */}
-      {!streaming && chapter && chapter.content && (
-       <button
-        className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-medium hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-        disabled={savingMemory || chapterSaved || locked}
-        onClick={handleSaveAndExtractMemory}
-       >
-        {savingMemory
-         ? <Loading mini text="AI 正在提取记忆…" />
-         : chapterSaved
-          ? '✅ 已保存'
-          : '💾 确认并保存本章'}
-       </button>
-      )}
+      {/* 确认并保存本章（有内容即可点击，保存到 chapterNum 对应章节） */}
+      <button
+       className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-medium hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+       disabled={savingMemory || locked || !editorContent || streaming}
+       onClick={handleSaveAndExtractMemory}
+      >
+       {savingMemory
+        ? <Loading mini text="AI 正在提取记忆…" />
+        : chapterSaved
+         ? '💾 重新保存本章'
+         : '💾 确认并保存本章'}
+      </button>
 
       {/* 生成下一章 */}
-      {chapterSaved && (
+      {chapterContentSaved && (
        <button
         className="bg-amber-500 text-white px-5 py-2.5 rounded-lg font-medium hover:bg-amber-600 transition-colors animate-fadeIn"
         disabled={locked}

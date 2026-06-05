@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { generateArcContinuation } from '../services/api'
 import { useGenerationStore } from '../stores/generationStore'
 import Loading from '../components/common/Loading'
+import { Input } from '../components/ui/input'
+import { Textarea } from '../components/ui/textarea'
 import type { StoryArc } from '../types'
 
 export default function ArcContinuationPage() {
@@ -219,8 +221,7 @@ export default function ArcContinuationPage() {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        弧线标题
       </label>
-      <input
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1.5 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+      <Input
        value={title}
        onChange={(e) => setTitle(e.target.value)}
        placeholder={aiResult?.title || '输入弧线标题'}
@@ -231,8 +232,7 @@ export default function ArcContinuationPage() {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        核心冲突
       </label>
-      <textarea
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1.5 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+      <Textarea
        rows={2}
        value={coreConflict}
        onChange={(e) => setCoreConflict(e.target.value)}
@@ -253,9 +253,10 @@ export default function ArcContinuationPage() {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        预计章数
       </label>
-      <input
+      <Input
+       inputSize="sm"
        type="number"
-       className="w-28 border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1.5 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+       className="w-28"
        min={10}
        max={200}
        value={plannedChapters}
@@ -267,8 +268,7 @@ export default function ArcContinuationPage() {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        续写方向（用户输入）
       </label>
-      <textarea
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1.5 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+      <Textarea
        rows={3}
        value={userDirection}
        onChange={(e) => setUserDirection(e.target.value)}

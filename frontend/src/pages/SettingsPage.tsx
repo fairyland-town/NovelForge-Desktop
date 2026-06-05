@@ -2,9 +2,8 @@ import { useState, useEffect } from 'react'
 import { Key, FolderOpen, Cpu, Info, ExternalLink, Check, Eye, EyeOff, AlertTriangle, ShieldCheck } from 'lucide-react'
 import { getApiBase } from '../lib/tauri'
 import { getStorageConfig, setStorageConfig } from '../services/api'
-
-const inputCls =
-  'bg-black/[0.02] dark:bg-[#1C1C1E] border border-black/[0.12] dark:border-white/[0.1] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#007AFF] dark:focus:border-[#64D2FF] focus:ring-4 focus:ring-[#007AFF]/10 dark:focus:ring-[#64D2FF]/20 transition-all w-full'
+import { Input } from '../components/ui/input'
+import { Select } from '../components/ui/select'
 
 const cardCls = 'bg-white dark:bg-[#2C2C2E] rounded-2xl border border-black/[0.12] dark:border-white/[0.06] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_4px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.2)]'
 
@@ -186,11 +185,11 @@ export default function SettingsPage() {
             <p className="text-[#86868B] dark:text-[#98989D] text-sm">选择用于 AI 生成的 LLM 模型</p>
           </div>
         </div>
-        <select className={inputCls} value={modelName} onChange={(e) => handleModelChange(e.target.value)} disabled={loading}>
+        <Select value={modelName} onChange={(e) => handleModelChange(e.target.value)} disabled={loading}>
           {MODELS.map((m) => (
             <option key={m.value} value={m.value}>{m.label} — {m.provider}</option>
           ))}
-        </select>
+        </Select>
 
         {providerChanged && (
           <div className="flex items-start gap-2 p-3 bg-[#FF9500]/[0.08] dark:bg-[#FF9500]/[0.12] border border-[#FF9500]/20 rounded-xl animate-fadeIn">
@@ -223,20 +222,18 @@ export default function SettingsPage() {
             </button>
           </div>
           {useFullUrl ? (
-            <input
+            <Input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               onBlur={() => setBaseUrl(trimTrailingSlash(baseUrl))}
               placeholder="https://api.example.com/v1/chat/completions"
-              className={inputCls}
             />
           ) : (
-            <input
+            <Input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               onBlur={() => setBaseUrl(trimTrailingSlash(baseUrl))}
               placeholder="https://api.example.com/v1"
-              className={inputCls}
             />
           )}
           <p className="text-[11px] text-[#86868B] dark:text-[#98989D]/60 mt-1">
@@ -248,11 +245,11 @@ export default function SettingsPage() {
         <div>
           <label className="block text-xs font-medium text-[#86868B] dark:text-[#98989D] mb-1.5">API Key 获取地址</label>
           <div className="flex gap-2">
-            <input
+            <Input
               value={keyUrl}
               readOnly
               placeholder="选择模型后自动填充"
-              className={`flex-1 ${inputCls} opacity-70 cursor-default`}
+              className="flex-1 opacity-70 cursor-default"
             />
             {keyUrl && (
               <a href={keyUrl} target="_blank" rel="noopener noreferrer"
@@ -286,12 +283,12 @@ export default function SettingsPage() {
         )}
 
         <div className="relative">
-          <input
+          <Input
             type={showKey ? 'text' : 'password'}
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder="输入新的 API Key（留空则不更新）"
-            className={`pr-10 ${inputCls}`}
+            className="pr-10"
           />
           <button type="button" onClick={() => setShowKey(!showKey)}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-[#86868B] dark:text-[#98989D] hover:text-[#1D1D1F] dark:hover:text-white transition-colors"
@@ -337,11 +334,11 @@ export default function SettingsPage() {
         <div>
           <label className="block text-xs font-medium text-[#86868B] dark:text-[#98989D] mb-1.5">修改存储路径</label>
           <div className="flex gap-2">
-            <input
+            <Input
               value={storageInput}
               onChange={(e) => setStorageInput(e.target.value)}
               placeholder="D:\小说数据"
-              className={`flex-1 ${inputCls}`}
+              className="flex-1"
             />
             <button
               onClick={handleBrowseFolder}

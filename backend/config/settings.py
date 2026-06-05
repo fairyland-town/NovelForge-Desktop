@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     LLM_MOCK: bool = True
     """是否启用 Mock 模式（True=不真实调用API，返回占位文本）。"""
 
-    LLM_TIMEOUT: int = 60
+    LLM_TIMEOUT: int = 120
     """请求超时时间（秒）。"""
 
     LLM_CONTEXT_WINDOW: int = 1_000_000

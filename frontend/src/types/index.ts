@@ -116,6 +116,19 @@ export interface TimelineEntry {
   chapter_number: number
   summary: string
   state_changes: string
+  tension_level: number
+  /** 本章结尾场景地点 */
+  scene_location?: string
+  /** 本章结尾情绪基调 */
+  emotional_state?: string
+  /** 本章结尾悬念/钩子 */
+  cliffhanger?: string
+  /** 本章结束时未完成的动作/待解决事项 */
+  pending_actions?: string
+  /** 版本号 */
+  version?: number
+  /** 创建时间 */
+  created_at?: string
 }
 
 /** 卷级摘要 — 每 10-20 章合并一次 */
@@ -142,12 +155,14 @@ export interface ChapterOutlineItem {
   order: number
   title: string
   description: string
+  tension_level: number
 }
 
 export interface ChapterOutline {
   chapter_number: number
   title: string
   items: ChapterOutlineItem[]
+  chapter_tension: number
 }
 
 /* ── 章节 ──────────────────────────── */

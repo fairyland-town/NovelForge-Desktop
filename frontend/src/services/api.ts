@@ -467,6 +467,35 @@ export async function generateBatchExpand(
       }
     }
   } finally {
+    // flush TextDecoder 剩余字节，防止流末尾多字节字符丢失
+    const tail = decoder.decode()
+    if (tail) {
+      const lines = (buffer + tail).split('\n')
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed || !trimmed.startsWith('data: ')) continue
+        try {
+          const data = JSON.parse(trimmed.slice(6))
+          switch (data.type) {
+            case 'chunk':
+              onChunk(data.content, data.chapter_number)
+              break
+            case 'chapter_start':
+              onChapterStart(data.chapter_number, data.title)
+              break
+            case 'chapter_done':
+              onChapterDone(data.chapter)
+              break
+            case 'done':
+              onDone(data.chapters)
+              break
+            case 'error':
+              onError(data.message)
+              break
+          }
+        } catch { /* 跳过 */ }
+      }
+    }
     reader.releaseLock()
   }
 }
@@ -526,10 +555,12 @@ export interface StoryOutlineIdeaResponse {
 export function generateStoryOutlineIdea(
   worldDescription: string,
   characters: Character[],
+  targetChapters?: string,
 ) {
   return post<StoryOutlineIdeaResponse>(`${BASE}/story_outline_idea`, {
     world_description: worldDescription,
     characters,
+    target_chapters: targetChapters ?? '300',
   })
 }
 
@@ -581,7 +612,7 @@ export interface IdeaItemData {
 export async function fetchIdeas(): Promise<{ ideas: IdeaItemData[] }> {
   try {
     const r = await fetch(INSPIRATIONS_BASE + '/ideas', {
-      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': getNovelTitle() },
+      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': encodeURIComponent(getNovelTitle()) },
     })
     if (!r.ok) {
       console.warn('[fetchIdeas] API 返回非 200:', r.status, r.statusText)
@@ -621,7 +652,7 @@ export function generateTimelineUpdate(
   })
 }
 
-/** 审核新生成的章节质量（五维度评分） */
+/** 审核新生成的章节质量 + 一致性校验（合并为单次调用） */
 export function reviewChapter(
   chapterContent: string,
   chapterNumber: number,
@@ -629,15 +660,20 @@ export function reviewChapter(
   arcContext: string,
   characterStates: string,
   worldRules: string,
+  recentTimeline: string = '',
 ) {
-  return post<ReviewResult>(`${BASE}/review_chapter`, {
-    chapter_content: chapterContent,
-    chapter_number: chapterNumber,
-    recent_summaries: recentSummaries,
-    arc_context: arcContext,
-    character_states: characterStates,
-    world_rules: worldRules,
-  })
+  return post<{ review: ReviewResult; consistency: { consistent: boolean; issues: unknown[] } }>(
+    `${BASE}/review_chapter`,
+    {
+      chapter_content: chapterContent,
+      chapter_number: chapterNumber,
+      recent_summaries: recentSummaries,
+      arc_context: arcContext,
+      character_states: characterStates,
+      world_rules: worldRules,
+      recent_timeline: recentTimeline,
+    },
+  )
 }
 
 /* ── 后端物理存档（企业级双保险） ─────────── */
@@ -669,6 +705,14 @@ export function saveDraftToBackend(state: {
   plot_hint: string
   chapter_prev_summary: string
   sourceInspirationId: string
+  book_description?: string
+  volumes?: unknown[]
+  arcs?: unknown[]
+  arcSummaries?: unknown[]
+  currentArcIndex?: number
+  foreshadowing?: unknown[]
+  isCompleted?: boolean
+  isCompleting?: boolean
 }) {
   return post<{ ok: boolean }>(`${ARCHIVE_BASE}/save`, {
     step: state.step,
@@ -693,13 +737,21 @@ export function saveDraftToBackend(state: {
     plot_hint: state.plot_hint,
     chapter_prev_summary: state.chapter_prev_summary,
     source_inspiration_id: state.sourceInspirationId,
+    book_description: state.book_description ?? '',
+    volumes: state.volumes ?? [],
+    arcs: state.arcs ?? [],
+    arc_summaries: state.arcSummaries ?? [],
+    current_arc_index: state.currentArcIndex ?? 0,
+    foreshadowing: state.foreshadowing ?? [],
+    is_completed: state.isCompleted ?? false,
+    is_completing: state.isCompleting ?? false,
   })
 }
 
 /** 从后端物理草稿箱加载整本书的快照。 */
 export function loadDraftFromBackend() {
   return fetch(`${ARCHIVE_BASE}/load`, {
-    headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': getNovelTitle() },
+    headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': encodeURIComponent(getNovelTitle()) },
   }).then((r) => {
     if (!r.ok) throw new Error('加载草稿失败')
     return r.json() as Promise<{ draft: Record<string, unknown> | null }>
@@ -736,12 +788,16 @@ export async function deleteWorkspaceBackend(workspaceId: string): Promise<void>
 export async function fetchChapterMetaList(): Promise<{ chapters: Record<string, unknown>[] }> {
   try {
     const r = await fetch(`${ARCHIVE_BASE}/chapters`, {
-      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': getNovelTitle() },
+      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': encodeURIComponent(getNovelTitle()) },
     })
-    if (!r.ok) return { chapters: [] }
+    if (!r.ok) {
+      console.error(`[API] fetchChapterMetaList 失败: ${r.status} ${r.statusText}`)
+      return { chapters: [] }
+    }
     const data = await r.json()
     return data?.chapters ? data : { chapters: [] }
-  } catch {
+  } catch (e) {
+    console.error('[API] fetchChapterMetaList 网络异常:', e)
     return { chapters: [] }
   }
 }
@@ -750,12 +806,16 @@ export async function fetchChapterMetaList(): Promise<{ chapters: Record<string,
 export async function fetchChapterContent(chapterNumber: number): Promise<Record<string, unknown> | null> {
   try {
     const r = await fetch(`${ARCHIVE_BASE}/chapter/${chapterNumber}`, {
-      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': getNovelTitle() },
+      headers: { 'X-Workspace-ID': getWorkspaceHeader(), 'X-Novel-Title': encodeURIComponent(getNovelTitle()) },
     })
-    if (!r.ok) return null
+    if (!r.ok) {
+      console.error(`[API] fetchChapterContent(${chapterNumber}) 失败: ${r.status} ${r.statusText}`)
+      return null
+    }
     const data = await r.json()
     return data?.chapter ?? null
-  } catch {
+  } catch (e) {
+    console.error(`[API] fetchChapterContent(${chapterNumber}) 网络异常:`, e)
     return null
   }
 }
@@ -778,6 +838,28 @@ export async function deleteChapterApi(chapterNumber: number): Promise<void> {
 /** 保存单章正文到后端。 */
 export function saveChapterContent(chapterNumber: number, chapterData: unknown) {
   return post<{ ok: boolean }>(`${ARCHIVE_BASE}/chapter/${chapterNumber}`, chapterData)
+}
+
+/** 导出章节为 txt 文件（用户明确请求时调用）。 */
+export function exportChapterTxt(chapterNumber: number, chapterData: unknown) {
+  return post<{ ok: boolean }>(`${ARCHIVE_BASE}/chapter/${chapterNumber}/export-txt`, chapterData)
+}
+
+/** 获取章节元数据缓存（后台 extract_chapter_metadata 生成）。 */
+export async function fetchChapterMetadata(chapterNumber: number): Promise<Record<string, unknown> | null> {
+  try {
+    const r = await fetch(`${ARCHIVE_BASE}/chapter/${chapterNumber}/metadata`, {
+      headers: {
+        'X-Workspace-ID': getWorkspaceHeader(),
+        'X-Novel-Title': encodeURIComponent(getNovelTitle()),
+      },
+    })
+    if (r.status === 202 || r.status === 404) return null // 正在生成中 / 尚未生成
+    if (!r.ok) return null
+    return await r.json()
+  } catch {
+    return null
+  }
 }
 
 /** 删除单章正文。 */
@@ -828,10 +910,12 @@ export async function fetchChapterStream(
   styleProfile?: StyleProfile,
   timeline: TimelineEntry[] = [],
   targetTotalChapters: number | null = null,
+  wordsPerChapter = 3000,
   volumeSummaries: { volume_number: number; title: string; summary: string }[] = [],
   novelSummary: { summary: string } | null = null,
   arcSummaries: { arc_id: string; summary: string }[] = [],
   currentArc: Record<string, unknown> | null = null,
+  tempInjection?: string | null,
 ): Promise<void> {
   const { onChunk, onDone, onError } = callbacks
 
@@ -851,10 +935,12 @@ export async function fetchChapterStream(
       style_profile: styleProfile ?? null,
       timeline,
       target_total_chapters: targetTotalChapters,
+      words_per_chapter: wordsPerChapter,
       volume_summaries: volumeSummaries,
       novel_summary: novelSummary,
       arc_summaries: arcSummaries,
       current_arc: currentArc,
+      temp_injection: tempInjection ?? null,
     }),
   })
 
@@ -901,6 +987,129 @@ export async function fetchChapterStream(
       }
     }
   } finally {
+    // flush TextDecoder 剩余字节，防止流末尾多字节字符丢失
+    const tail = decoder.decode()
+    if (tail) {
+      const lines = (buffer + tail).split('\n')
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed || !trimmed.startsWith('data: ')) continue
+        try {
+          const data = JSON.parse(trimmed.slice(6))
+          if (data.type === 'chunk') onChunk(data.content)
+          else if (data.type === 'done') onDone(data.title, data.word_count)
+          else if (data.type === 'error') onError(data.message)
+        } catch { /* 跳过 */ }
+      }
+    }
+    reader.releaseLock()
+  }
+}
+
+/* ── 基于细纲扩写正文（流式 / SSE 打字机效果） ──── */
+
+export async function fetchChapterFromOutlineStream(
+  worldSetting: WorldSetting,
+  characters: Character[],
+  plotOutline: PlotOutline,
+  previousSummary: string,
+  chapterNumber: number,
+  chapterOutline: ChapterOutline,
+  callbacks: StreamCallbacks,
+  targetTotalChapters: number | null = null,
+  wordsPerChapter = 3000,
+  styleProfile?: StyleProfile,
+  timeline: TimelineEntry[] = [],
+  tempInjection?: string | null,
+  volumeSummaries: { volume_number: number; title: string; summary: string }[] = [],
+  novelSummary: { summary: string } | null = null,
+  arcSummaries: { arc_id: string; summary: string }[] = [],
+  currentArc: Record<string, unknown> | null = null,
+): Promise<void> {
+  const { onChunk, onDone, onError } = callbacks
+
+  const res = await fetch(`${BASE}/chapter_from_outline/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Workspace-ID': getWorkspaceHeader(),
+      'X-Novel-Title': encodeURIComponent(getNovelTitle()),
+    },
+    body: JSON.stringify({
+      world_setting: worldSetting,
+      characters,
+      plot_outline: plotOutline,
+      previous_summary: previousSummary,
+      chapter_number: chapterNumber,
+      chapter_outline: chapterOutline,
+      target_total_chapters: targetTotalChapters,
+      words_per_chapter: wordsPerChapter,
+      style_profile: styleProfile ?? null,
+      timeline,
+      temp_injection: tempInjection ?? null,
+      volume_summaries: volumeSummaries,
+      novel_summary: novelSummary,
+      arc_summaries: arcSummaries,
+      current_arc: currentArc,
+    }),
+  })
+
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null))?.detail ?? res.statusText
+    onError(detail)
+    return
+  }
+
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed || !trimmed.startsWith('data: ')) continue
+
+        try {
+          const data = JSON.parse(trimmed.slice(6))
+          switch (data.type) {
+            case 'chunk':
+              onChunk(data.content)
+              break
+            case 'done':
+              onDone(data.title, data.word_count)
+              break
+            case 'error':
+              onError(data.message)
+              break
+          }
+        } catch {
+          // 跳过解析失败的 SSE 行
+        }
+      }
+    }
+  } finally {
+    const tail = decoder.decode()
+    if (tail) {
+      const lines = (buffer + tail).split('\n')
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed || !trimmed.startsWith('data: ')) continue
+        try {
+          const data = JSON.parse(trimmed.slice(6))
+          if (data.type === 'chunk') onChunk(data.content)
+          else if (data.type === 'done') onDone(data.title, data.word_count)
+          else if (data.type === 'error') onError(data.message)
+        } catch { /* 跳过 */ }
+      }
+    }
     reader.releaseLock()
   }
 }
@@ -1098,4 +1307,157 @@ export async function fetchWorkspaces(): Promise<BackendWorkspace[]> {
   } catch {
     return []
   }
+}
+
+/* ── 伏笔系统 API ─────────────────────────────── */
+
+export interface ForeshadowingData {
+  id: string
+  content: string
+  planted_chapter: number
+  planted_text: string
+  status: 'open' | 'partially_resolved' | 'resolved' | 'abandoned'
+  scale: 'small' | 'medium' | 'large'
+  target_volume: number | null
+  target_arc: string | null
+  target_milestone: number | null
+  target_chapter_hint: number | null
+  recommend_reason: string
+  related_characters: string[]
+  resolved_chapter: number | null
+  priority: 'high' | 'medium' | 'low'
+  source: 'ai_detected' | 'manual'
+  notes: string
+  created_at: string
+  updated_at: string
+}
+
+/** 从章节内容中检测伏笔（自动保存到后端）。 */
+export function detectForeshadowing(
+  chapterContent: string,
+  chapterNumber: number,
+  plotOutline?: Record<string, unknown> | null,
+) {
+  return post<{ foreshadowing: ForeshadowingData[]; count: number }>(`${BASE}/foreshadowing/detect`, {
+    chapter_content: chapterContent,
+    chapter_number: chapterNumber,
+    plot_outline: plotOutline ?? null,
+  })
+}
+
+/** 加载所有伏笔（从后端）。 */
+export async function loadForeshadowing(): Promise<ForeshadowingData[]> {
+  const res = await fetch(`${BASE}/foreshadowing`, {
+    headers: {
+      'X-Workspace-ID': getWorkspaceHeader(),
+      'X-Novel-Title': encodeURIComponent(getNovelTitle()),
+    },
+  })
+  if (!res.ok) return []
+  const data = await res.json()
+  return data.items ?? []
+}
+
+/** 更新伏笔。 */
+export async function updateForeshadowingAPI(
+  fsId: string,
+  updates: Partial<ForeshadowingData>,
+): Promise<ForeshadowingData> {
+  const res = await fetch(`${BASE}/foreshadowing/${fsId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Workspace-ID': getWorkspaceHeader(),
+      'X-Novel-Title': encodeURIComponent(getNovelTitle()),
+    },
+    body: JSON.stringify(updates),
+  })
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null))?.detail ?? res.statusText
+    throw new Error(detail)
+  }
+  return res.json()
+}
+
+/** 删除伏笔。 */
+export async function deleteForeshadowingAPI(fsId: string): Promise<boolean> {
+  const res = await fetch(`${BASE}/foreshadowing/${fsId}`, {
+    method: 'DELETE',
+    headers: {
+      'X-Workspace-ID': getWorkspaceHeader(),
+      'X-Novel-Title': encodeURIComponent(getNovelTitle()),
+    },
+  })
+  return res.ok
+}
+
+/** 标记伏笔为已回收。 */
+export function resolveForeshadowingAPI(
+  fsId: string,
+  chapterNumber: number,
+) {
+  return post<ForeshadowingData>(`${BASE}/foreshadowing/${fsId}/resolve`, {
+    chapter_number: chapterNumber,
+  })
+}
+
+/** 为伏笔推荐回收点。 */
+export function recommendForeshadowingRecovery(
+  foreshadowingContent: string,
+  foreshadowingScale: 'small' | 'medium' | 'large',
+  currentChapter: number,
+  plot: PlotOutline,
+) {
+  return post<{
+    target_volume: number | null
+    target_arc: string | null
+    target_milestone: number | null
+    target_chapter_hint: number | null
+    recommend_reason: string
+  }>(`${BASE}/foreshadowing/recommend`, {
+    foreshadowing_content: foreshadowingContent,
+    foreshadowing_scale: foreshadowingScale,
+    current_chapter: currentChapter,
+    plot,
+  })
+}
+
+/** 获取伏笔回收提醒（后端从文件加载未解决伏笔）。 */
+export function getForeshadowingReminder(
+  currentChapter: number,
+  plot: PlotOutline,
+) {
+  return post<{ reminder: string }>(`${BASE}/foreshadowing/reminder`, {
+    current_chapter: currentChapter,
+    plot,
+  })
+}
+
+/** 带伏笔检测的章节审核。 */
+export function reviewChapterWithForeshadowing(
+  chapter: {
+    chapter_number: number
+    title: string
+    content: string
+  },
+  recentSummaries = '',
+  arcContext = '',
+  characterStates = '',
+  worldRules = '',
+) {
+  return post<{
+    review: {
+      passed: boolean
+      total_score: number
+      summary: string
+      dimensions: { name: string; score: number; issues: string[] }[]
+    }
+    detected_foreshadowing: ForeshadowingData[]
+  }>(`${BASE}/review_chapter_with_foreshadowing`, {
+    chapter,
+    recent_summaries: recentSummaries,
+    arc_context: arcContext,
+    character_states: characterStates,
+    world_rules: worldRules,
+  })
 }

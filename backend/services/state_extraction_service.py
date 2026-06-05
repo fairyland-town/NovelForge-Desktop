@@ -34,7 +34,14 @@ class ForeshadowingUpdate:
     """单条伏笔的状态更新。"""
     description: str
     status: str = "planted"    # planted / partially_resolved / resolved
+    scale: str = "medium"      # small / medium / large
+    priority: str = "medium"   # high / medium / low
     related_characters: list[str] = field(default_factory=list)
+    target_volume: int | None = None
+    target_arc: str | None = None
+    target_milestone: int | None = None
+    target_chapter_hint: int | None = None
+    recommend_reason: str | None = None
 
 
 @dataclass
@@ -85,6 +92,14 @@ class StateExtractionService:
             "持有的关键物品、与其他角色的关系变化、重大事件）。只提取本章有戏份的角色。\n\n"
             "2. **伏笔推进**：判断本章是否埋设了新的伏笔（悬念、未解之谜、暗示），"
             "或推进/回收了已有伏笔。\n\n"
+            "【伏笔规模判定标准】\n"
+            "- small（小伏笔）：细节伏笔，不涉及核心主线，预计本卷内可回收\n"
+            "- medium（中伏笔）：涉及支线或角色关系，预计跨 1-2 卷回收\n"
+            "- large（大伏笔）：涉及核心主线、主角身世、世界观本质，预计跨多卷或贯穿全书\n\n"
+            "【优先级判定标准】\n"
+            "- high：核心伏笔，影响主线走向\n"
+            "- medium：普通伏笔，影响支线或角色\n"
+            "- low：细节伏笔，丰富世界观\n\n"
             "请严格按以下 JSON 格式输出，不要包含 Markdown 代码块标记：\n"
             "{\n"
             '  "character_changes": [\n'
@@ -94,6 +109,7 @@ class StateExtractionService:
             "  ],\n"
             '  "foreshadowing_updates": [\n'
             '    {"description":"伏笔描述","status":"planted/partially_resolved/resolved",'
+            '"scale":"small/medium/large","priority":"high/medium/low",'
             '"related_characters":["角色名"]}\n'
             "  ]\n"
             "}"
@@ -164,6 +180,8 @@ class StateExtractionService:
             result.foreshadowing_updates.append(ForeshadowingUpdate(
                 description=fu["description"],
                 status=fu.get("status", "planted"),
+                scale=fu.get("scale", "medium"),
+                priority=fu.get("priority", "medium"),
                 related_characters=fu.get("related_characters", []),
             ))
 

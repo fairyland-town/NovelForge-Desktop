@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import { useGenerationStore } from '../stores/generationStore'
 import { generateNovelTitle } from '../services/api'
+import { Input } from './ui/input'
 
 export default function NovelTitleBanner() {
   const novel_title = useGenerationStore((s) => s.novel_title)
@@ -70,8 +71,8 @@ export default function NovelTitleBanner() {
       <span className="text-2xl shrink-0">📖</span>
       {editing ? (
         <div className="flex-1 flex items-center gap-2">
-          <input
-            className="flex-1 border border-yellow-300 rounded-lg px-3 py-1.5 text-sm font-bold text-gray-800 dark:text-white focus:ring-2 focus:ring-yellow-400 focus:outline-none bg-white dark:bg-[#2C2C2E]"
+          <Input
+            className="flex-1 font-bold"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {

@@ -15,9 +15,10 @@ import ReadOnlyBanner from '../ReadOnlyBanner'
 import Loading from '../common/Loading'
 import type { StyleProfile } from '../../types'
 import { Check, ChevronDown, Wand2, Search, Trash2 } from 'lucide-react'
+import { Textarea } from '../ui/textarea'
+import { Select } from '../ui/select'
 
 const cardCls = 'bg-white dark:bg-[#2C2C2E] rounded-2xl border border-black/[0.12] dark:border-white/[0.06] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_4px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.2)]'
-const inputCls = 'bg-black/[0.02] dark:bg-[#1C1C1E] border border-black/[0.12] dark:border-white/[0.1] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#007AFF] dark:focus:border-[#0A84FF] focus:ring-4 focus:ring-[#007AFF]/10 dark:focus:ring-[#0A84FF]/20 transition-all'
 
 interface Props {
   onConfirm: () => void
@@ -64,8 +65,10 @@ const PRESET_CARDS = [
       '简介拒绝优美文笔，前三句话必须点明：主角身份、逆天外挂和最爽的核心冲突。\n\n' +
       '14.【口语短句与碎颅式分段】行文以短句为主，段落必须简短（手机屏幕上一段不超过三行），' +
       '对话密集，动作果断。绝对拒绝长篇大论的景物描写或复杂的心理独白。\n\n' +
-      '15.【长篇规模】本书目标 100 章以上，必须有足够多的副本/小世界/阶段来支撑篇幅。' +
-      '每个大阶段控制在 5~10 章，整体至少需要 10~15 个大阶段才能完结。严禁在 50 章内草草收场。',
+      '15.【无限套娃与长线爆款架构】彻底摒弃中短篇的完结思维！必须植入「超大长篇爆款」的推演逻辑。' +
+      '严禁在前期把逼装完、把底牌打光！必须设计无限套娃的地图升级体系（如：下界横推无敌后，发现只是更高位面的新手村，不断飞升/换地图继续降维打击）。' +
+      '全书需预留无上限的副本与新势力空间，确保能支撑起极其庞大的连载体量与战力膨胀，绝不可过早触及世界战力天花板。',
+
   },
   {
     id: 'qidian_硬核玄幻',
@@ -116,9 +119,11 @@ const PRESET_CARDS = [
       '禁止"信息黑箱"——不能让角色突然知道读者不知道的信息来强行破局。\n\n' +
       '12.【呼吸式节奏·快慢交替】拒绝"章章高潮"或"章章铺垫"的单一节奏。必须采用"呼吸式"节奏编排：' +
       '紧张高潮章节（10~15 章一个完整冲突弧）→ 舒缓过渡章节（3~5 章的日常/修炼/人物刻画/世界观补充）→ 再次紧张。' +
-      '快节奏章节侧重"事件推进、冲突爆发、反转翻盘"；慢节奏章节侧重"人物内心、势力暗流、世界观细节、伏笔埋设"。' +
-      '两者缺一不可，慢章节是快章节的"蓄力"。本书目标 100 章以上（30万字+），必须有足够的升级阶梯和势力层级支撑，' +
-      '严禁在 50 章内草草完结。',
+      '快节奏章节侧重"事件推进、冲突爆发、反转翻盘"；慢节奏章节侧重"人物内心、势力暗流、世界观细节、伏笔埋设"。两者缺一不可，慢章节是快章节的"蓄力"。\n\n' +
+      '13.【史诗级超大长篇定调】全书必须锚定「史诗级大长篇巨制」的推演框架。在底层世界观上留足极其广阔的纵深感。' +
+      '主角当前的地图与接触的势力绝对只是冰山一角，务必埋下跨越极其漫长篇幅的长线伏笔与终极悬念。' +
+      '通过层层剥洋葱式的地图解锁与极其森严的战力壁垒，确保世界观能完美支撑起浩瀚的连载篇幅，切忌战力崩坏或过早揭示世界终极真相。',
+
   },
   {
     id: 'naodong_无限流',
@@ -152,9 +157,11 @@ const PRESET_CARDS = [
       '10.【节奏铁律："手风琴式"长短副本交替】短副本（10-25章）核心为"抛梗"与"快感释放"，单一脑洞，摧毁规则后光速结算脱离，保持新鲜感。' +
       '长副本（40章以上）核心为"宏大叙事"与"卷末高潮"，多层嵌套规则，拆解为多个阶段性小目标，持续提供正反馈。' +
       '排列组合：绝不连续排布两个长副本，严格执行"短-短-长-短"的交错节奏。\n\n' +
-      '11.【长篇规模】本书目标 100 章以上，至少需要 15~20 个副本/世界才能完结。' +
-      '副本之间穿插主线推进、角色成长、世界真相揭露等非副本剧情（每个间隙 2~3 章）。' +
-      '严禁在 50 章内揭露全部真相或草草完结。',
+      '11.【无尽副本与超长线解构架构】请立刻激活「大长篇无限流」的生成引擎。绝对不要在早期暴露系统真相或终极幕后黑手！' +
+      '必须构建极其宏大且具无限延展性的多元宇宙框架，确保能容纳无上限的、画风迥异的诡异副本。' +
+      '主线真相必须极度深邃，像剥洋葱一样缓慢揭开；副本之间需穿插深远的长线现实伏笔，' +
+      '保证整个故事结构能支撑起漫长无尽的脑洞狂欢与规则解构，拒绝任何形式的仓促收尾。',
+      
   },
 ] as const
 
@@ -702,15 +709,8 @@ export default function StyleStep({ onConfirm }: Props) {
           若预设不满足需求，可在此选择传统小说类型
         </p>
 
-        <select
-          className={`
-            w-full rounded-xl p-3 text-sm
-            ${inputCls}
-            ${activeSource === 'genre' && selectedGenre
-              ? 'border-[#007AFF] bg-[#007AFF] dark:bg-[#0A84FF]/[0.03]'
-              : ''
-            }
-          `}
+        <Select
+          className={activeSource === 'genre' && selectedGenre ? 'border-[#007AFF] bg-[#007AFF] dark:bg-[#0A84FF]/[0.03]' : ''}
           value={selectedGenre}
           onChange={(e) => handleGenreChange(e.target.value)}
           disabled={analyzing || readOnly}
@@ -719,7 +719,7 @@ export default function StyleStep({ onConfirm }: Props) {
           {GENRE_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
-        </select>
+        </Select>
 
         {activeSource === 'genre' && selectedGenre && selectedGenre !== '通用' && (
           <div className="mt-4 animate-fadeIn space-y-2">
@@ -727,8 +727,8 @@ export default function StyleStep({ onConfirm }: Props) {
               ✏️ 自定义风格微调 <span className="text-[#86868B] dark:text-[#98989D] font-normal">（可选）</span>
             </label>
             <p className="text-xs text-[#86868B] dark:text-[#98989D]">在「{selectedGenre}」流派基础上，补充你想要的特定风格说明</p>
-            <textarea
-              className={`w-full text-sm leading-relaxed resize-y ${inputCls}`}
+            <Textarea
+              className="w-full text-sm leading-relaxed resize-y"
               rows={3}
               placeholder="例：对话要犀利毒舌，打斗场面要简短有力，多用排比句增强气势…"
               value={customStyleInput}
@@ -750,8 +750,8 @@ export default function StyleStep({ onConfirm }: Props) {
               <p className="text-xs text-[#86868B] dark:text-[#98989D] mb-2">
                 请直接输入你想要的文风、节奏、叙事特点等核心指令。这是整个小说的风格底座。
               </p>
-              <textarea
-                className={`w-full text-sm leading-relaxed resize-y ${inputCls}`}
+              <Textarea
+                className="w-full text-sm leading-relaxed resize-y"
                 rows={4}
                 placeholder="例：文风采用第一人称心理描写为主，大量使用短句和破碎句式表现主角焦虑感…"
                 value={customStyleInput}
@@ -783,8 +783,8 @@ export default function StyleStep({ onConfirm }: Props) {
               </button>
               {extracting && (
                 <div className="p-3 border-t border-black/[0.06] animate-fadeIn space-y-3">
-                  <textarea
-                    className={`w-full font-mono text-sm leading-relaxed resize-y ${inputCls}`}
+                  <Textarea
+                    className="w-full font-mono text-sm leading-relaxed resize-y"
                     rows={5}
                     placeholder="粘贴你喜欢的参考文段（200~500 字），AI 将自动分析其风格特征…"
                     value={refText}
@@ -837,8 +837,8 @@ export default function StyleStep({ onConfirm }: Props) {
         {isCustomOpen && (
           <div className="mt-3 pl-2 animate-fadeIn">
             <div className="mb-3">
-              <textarea
-                className={`w-full font-mono text-sm leading-relaxed resize-y ${inputCls}`}
+              <Textarea
+                className="w-full font-mono text-sm leading-relaxed resize-y"
                 rows={6}
                 placeholder="粘贴你喜欢的爆款小说片段（建议 200~500 字）…"
                 value={rawText}

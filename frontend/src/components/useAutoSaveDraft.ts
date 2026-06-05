@@ -22,6 +22,9 @@ import { useGenerationStore } from '../stores/generationStore'
 
 const AUTO_SAVE_DEBOUNCE_MS = 2000
 
+/* ── 保存状态类型（供 UI 展示） ── */
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+
 /* ── 后端 snake_case → 前端 camelCase 字段映射表 ── */
 const SNAKE_TO_CAMEL: Record<string, string> = {
   max_unlocked_step: 'maxUnlockedStep',
@@ -40,7 +43,6 @@ const SNAKE_TO_CAMEL: Record<string, string> = {
   source_inspiration_id: 'sourceInspirationId',
 }
 
-/** 将后端 JSON 的蛇形 key 转为前端 Store 驼峰 key */
 function toCamelCaseKeys(obj: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(obj)) {
@@ -50,14 +52,10 @@ function toCamelCaseKeys(obj: Record<string, unknown>): Record<string, unknown> 
   return result
 }
 
-/* ── 增量 diff 工具 ─────────────────────────── */
-
-/** 需要从前端 camelCase 转回后端 snake_case 的字段 */
 const CAMEL_TO_SNAKE: Record<string, string> = Object.fromEntries(
   Object.entries(SNAKE_TO_CAMEL).map(([snake, camel]) => [camel, snake]),
 )
 
-/** 将前端 camelCase key 转回后端 snake_case */
 function toSnakeCaseKeys(obj: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(obj)) {
@@ -67,13 +65,11 @@ function toSnakeCaseKeys(obj: Record<string, unknown>): Record<string, unknown> 
   return result
 }
 
-/** 比较两个快照，返回变化的字段（snake_case key） */
 function diffSnapshots(
   prev: Record<string, unknown>,
   next: Record<string, unknown>,
 ): Record<string, unknown> {
   const changed: Record<string, unknown> = {}
-  // 检查 next 中与 prev 不同的字段
   for (const [key, nextVal] of Object.entries(next)) {
     const prevVal = prev[key]
     if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
@@ -83,10 +79,8 @@ function diffSnapshots(
   return changed
 }
 
-/** 将 Store state 转为可序列化的快照（剥离运行时字段 + 章节 content） */
 function snapshotFromState(state: Record<string, unknown>): Record<string, unknown> {
   const snap: Record<string, unknown> = {}
-  // 只保留需要持久化的字段
   const persistKeys = [
     'step', 'style', 'world', 'world_description', 'characters', 'plot',
     'plot_idea', 'chapter', 'chapters', 'timeline', 'novel_title',
@@ -96,11 +90,11 @@ function snapshotFromState(state: Record<string, unknown>): Record<string, unkno
     'chapter_prev_summary', 'sourceInspirationId',
     'volumeSummaries', 'novelSummary',
     'arcs', 'arcSummaries', 'currentArcIndex',
+    'book_description', 'volumes', 'foreshadowing',
   ]
   for (const key of persistKeys) {
     if (key in state) {
       let val = state[key]
-      // 章节正文已通过 saveChapterContent 单独保存，剥离 content
       if (key === 'chapter' && val && typeof val === 'object') {
         val = { ...(val as Record<string, unknown>), content: '' }
       }
@@ -114,31 +108,43 @@ export function useAutoSaveDraft() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevSnapshotRef = useRef<Record<string, unknown> | null>(null)
   const isFirstSaveRef = useRef(true)
+  const saveStatusRef = useRef<SaveStatus>('idle')
+  const savedAtRef = useRef<number>(0)
 
   /* ── 1. 页面首次加载：从后端草稿箱恢复进度 ── */
   useEffect(() => {
     const doLoad = async () => {
+      // 无论后端结果如何，先用当前 Store 快照初始化 prevSnapshot
+      // （Zustand persist 已在 Store 创建时同步恢复 localStorage）
+      prevSnapshotRef.current = snapshotFromState(
+        useGenerationStore.getState() as unknown as Record<string, unknown>,
+      )
+
       try {
         const res = await loadDraftFromBackend()
         if (res.draft) {
-          // 将后端 snake_case 转为前端 camelCase
           const draft = toCamelCaseKeys(res.draft as Record<string, unknown>)
-
-          // 过滤掉运行时字段（isGenerating 不应从草稿恢复）
           delete draft.isGenerating
 
-          // 合并到 Store，触发 persist 中间件同步到 localStorage
-          useGenerationStore.setState(draft)
+          // 仅当 localStorage 无有效数据时才用后端草稿覆盖
+          // 避免后端旧数据覆盖用户最新编辑
+          const currentWorld = useGenerationStore.getState().world
+          if (!currentWorld) {
+            useGenerationStore.setState(draft)
+          }
 
-          // 初始化 prevSnapshot（标记已加载状态，后续走增量）
-          prevSnapshotRef.current = snapshotFromState(draft)
+          // 用合并后的最新状态更新快照
+          prevSnapshotRef.current = snapshotFromState(
+            useGenerationStore.getState() as unknown as Record<string, unknown>,
+          )
           isFirstSaveRef.current = false
         } else {
-          // 后端无数据（新通行证），清除 localStorage 残留的旧通行证数据
-          useGenerationStore.getState().reset()
+          // 后端无数据 — 保留 localStorage 已恢复的数据，不做 reset
+          isFirstSaveRef.current = false
         }
       } catch {
-        // 后端草稿读取失败不做干扰，前端继续使用 localStorage 存档
+        // 后端不可用 — 保留 localStorage 数据
+        isFirstSaveRef.current = false
       }
     }
     doLoad()
@@ -147,7 +153,6 @@ export function useAutoSaveDraft() {
   /* ── 2. 订阅 Store 变化，防抖写入后端草稿箱（增量） ── */
   useEffect(() => {
     const unsub = useGenerationStore.subscribe((state) => {
-      // 仅当有实际小说数据时才存
       if (!state.world) return
 
       if (timerRef.current) clearTimeout(timerRef.current)
@@ -155,43 +160,48 @@ export function useAutoSaveDraft() {
         const currentSnap = snapshotFromState(state as unknown as Record<string, unknown>)
 
         if (isFirstSaveRef.current || !prevSnapshotRef.current) {
-          // 首次保存 → 全量 POST
           isFirstSaveRef.current = false
+          saveStatusRef.current = 'saving'
           const stateForSave = {
             ...state,
             chapter: state.chapter ? { ...state.chapter, content: '' } : null,
           }
-          saveDraftToBackend(stateForSave as typeof state).catch(() => {})
+          saveDraftToBackend(stateForSave as typeof state)
+            .then(() => { saveStatusRef.current = 'saved'; savedAtRef.current = Date.now() })
+            .catch(() => { saveStatusRef.current = 'error' })
           prevSnapshotRef.current = currentSnap
           return
         }
 
-        // 增量：计算变化字段
         const changed = diffSnapshots(prevSnapshotRef.current, currentSnap)
         const changedKeys = Object.keys(changed)
+        if (changedKeys.length === 0) return
 
-        if (changedKeys.length === 0) return // 无变化
-
-        // 转为 snake_case 后发送
         const changedSnake = toSnakeCaseKeys(changed)
 
         if (changedKeys.length <= 3) {
-          // 少量字段变化 → PATCH 增量
-          saveDraftIncremental(changedSnake).catch(() => {
-            // 增量失败降级为全量
-            const stateForSave = {
-              ...state,
-              chapter: state.chapter ? { ...state.chapter, content: '' } : null,
-            }
-            saveDraftToBackend(stateForSave as typeof state).catch(() => {})
-          })
+          saveStatusRef.current = 'saving'
+          saveDraftIncremental(changedSnake)
+            .then(() => { saveStatusRef.current = 'saved'; savedAtRef.current = Date.now() })
+            .catch(() => {
+              saveStatusRef.current = 'error'
+              const stateForSave = {
+                ...state,
+                chapter: state.chapter ? { ...state.chapter, content: '' } : null,
+              }
+              saveDraftToBackend(stateForSave as typeof state)
+                .then(() => { saveStatusRef.current = 'saved'; savedAtRef.current = Date.now() })
+                .catch(() => { saveStatusRef.current = 'error' })
+            })
         } else {
-          // 大量变化 → 全量 POST
+          saveStatusRef.current = 'saving'
           const stateForSave = {
             ...state,
             chapter: state.chapter ? { ...state.chapter, content: '' } : null,
           }
-          saveDraftToBackend(stateForSave as typeof state).catch(() => {})
+          saveDraftToBackend(stateForSave as typeof state)
+            .then(() => { saveStatusRef.current = 'saved'; savedAtRef.current = Date.now() })
+            .catch(() => { saveStatusRef.current = 'error' })
         }
 
         prevSnapshotRef.current = currentSnap
@@ -203,4 +213,6 @@ export function useAutoSaveDraft() {
       if (timerRef.current) clearTimeout(timerRef.current)
     }
   }, [])
+
+  return { saveStatusRef, savedAtRef }
 }

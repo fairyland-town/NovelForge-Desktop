@@ -109,6 +109,18 @@ class StorageDriver(ABC):
         ...
 
     @abstractmethod
+    def export_chapter_to_txt(self, chapter_number: int, data: dict[str, Any], workspace: str = "", novel_title: str = "") -> None:
+        """手动导出章节为 txt 文件（用户明确请求时调用）。
+
+        Args:
+            chapter_number: 章节序号。
+            data: 完整章节数据 dict（含 content）。
+            workspace: 工作区标识（项目名），用于数据隔离。
+            novel_title: 小说标题，用于创建子文件夹。
+        """
+        ...
+
+    @abstractmethod
     def list_chapters(self, workspace: str = "", novel_title: str = "") -> list[dict[str, Any]]:
         """获取所有章节的元数据列表（不含 content）。
 

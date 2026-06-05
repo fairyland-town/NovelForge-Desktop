@@ -6,6 +6,7 @@ import Workbench from './pages/Workbench'
 import LibraryPage from './pages/LibraryPage'
 import SettingsPage from './pages/SettingsPage'
 import ArcContinuationPage from './pages/ArcContinuationPage'
+import ForeshadowingPage from './pages/ForeshadowingPage'
 
 export default function App() {
   return (
@@ -19,6 +20,7 @@ export default function App() {
             <Route path="/library" element={<LibraryPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/arc-continuation" element={<ArcContinuationPage />} />
+            <Route path="/foreshadowing" element={<ForeshadowingPage />} />
           </Route>
         </Routes>
       </BrowserRouter>

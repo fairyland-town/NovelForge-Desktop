@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { generateWorld } from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
@@ -6,6 +6,8 @@ import ReadOnlyBanner from '../ReadOnlyBanner'
 import NovelTitleBanner from '../NovelTitleBanner'
 import Loading from '../common/Loading'
 import type { WorldSetting } from '../../types'
+import { Input } from '../ui/input'
+import { Textarea } from '../ui/textarea'
 
 
 interface Props {
@@ -236,8 +238,7 @@ export default function WorldStep({ onConfirm, onBack }: Props) {
      <label className="block text-sm font-medium text-gray-700 dark:text-white/80 mb-1">
       世界描述 <span className="text-red-500">*</span>
      </label>
-     <textarea
-      className="w-full border border-gray-300 dark:border-white/[0.1] rounded-lg p-3 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+     <Textarea
       rows={3}
       placeholder={genreGuide.placeholder}
       value={world_description}
@@ -249,8 +250,7 @@ export default function WorldStep({ onConfirm, onBack }: Props) {
      <label className="block text-sm font-medium text-gray-700 dark:text-white/80 mb-1">
       风格补充
      </label>
-     <input
-      className="w-full border border-gray-300 dark:border-white/[0.1] rounded-lg p-2.5 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+     <Input
       placeholder="补充额外的风格要求，如：西方奇幻 + 东方玄幻混搭、克苏鲁元素…"
       value={world_style_hint}
       onChange={(e) => setWorldStyleHint(e.target.value)}
@@ -269,8 +269,7 @@ export default function WorldStep({ onConfirm, onBack }: Props) {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        自定义男主名字（可选）
       </label>
-      <input
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded-lg p-2.5 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none text-sm"
+      <Input
        placeholder="例如：林尘、叶凡"
        value={male_lead_name ?? ''}
        onChange={(e) =>
@@ -288,8 +287,7 @@ export default function WorldStep({ onConfirm, onBack }: Props) {
       <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-1">
        自定义女主名字（可选）
       </label>
-      <input
-       className="w-full border border-gray-300 dark:border-white/[0.1] rounded-lg p-2.5 bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none text-sm"
+      <Input
        placeholder="例如：苏沐雪、姜月瑶"
        value={female_lead_name ?? ''}
        onChange={(e) =>
@@ -428,8 +426,8 @@ function EditableField({
  return (
   <div>
    <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-0.5">{label}</label>
-   <input
-    className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+   <Input
+    inputSize="sm"
     value={value}
     onChange={(e) => onChange(e.target.value)}
    />
@@ -449,8 +447,7 @@ function EditableArea({
  return (
   <div>
    <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-0.5">{label}</label>
-   <textarea
-    className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+   <Textarea
     rows={2}
     value={value}
     onChange={(e) => onChange(e.target.value)}
@@ -470,6 +467,10 @@ function EditableTags({
 }) {
  const [text, setText] = useState(values.join('、'))
 
+ useEffect(() => {
+  setText(values.join('、'))
+ }, [values])
+
  const handleBlur = () => {
   onChange(text.split(/[、,，]/).map((s) => s.trim()).filter(Boolean))
  }
@@ -480,8 +481,8 @@ function EditableTags({
     {label}
     <span className="text-gray-400 dark:text-[#98989D]/70 font-normal">（用顿号或逗号分隔）</span>
    </label>
-   <input
-    className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+   <Input
+    inputSize="sm"
     value={text}
     onChange={(e) => setText(e.target.value)}
     onBlur={handleBlur}

@@ -135,6 +135,36 @@ class LLMClient:
                 "world_description": "【Mock 世界观】\n在一个被数据与代码编织而成的世界里，万物皆可模拟……",
             }, ensure_ascii=False)
 
+        if "审核" in combined or "维度" in combined or "arc_alignment" in combined:
+            return _json.dumps({
+                "total_score": 82,
+                "passed": True,
+                "summary": "【Mock 审核】章节整体质量良好，叙事流畅，角色行为基本合理。",
+                "dimensions": [
+                    {"name": "arc_alignment", "score": 85, "issues": []},
+                    {"name": "continuity", "score": 80, "issues": ["与前章时间线略有跳跃"]},
+                    {"name": "plot_holes", "score": 82, "issues": []},
+                    {"name": "character_consistency", "score": 78, "issues": ["配角反应略显模板化"]},
+                    {"name": "transition_natural", "score": 83, "issues": []},
+                ],
+            }, ensure_ascii=False)
+
+        if "时间线记忆" in combined or "衔接摘要" in combined or "四类信息" in combined:
+            return _json.dumps({
+                "summary": "【Mock 摘要】本章主角发现了隐藏的真相，故事迎来重要转折。新角色登场，局势发生根本性变化。",
+                "state_changes": "主角获得关键线索；新角色加入队伍；敌方势力暴露",
+                "scene_location": "古城废墟深处的密室",
+                "emotional_state": "紧张中带着期待",
+                "cliffhanger": "密室深处传来低沉的咆哮声",
+                "pending_actions": "探索密室深处的秘密；与新角色建立信任",
+                "tension_level": 4,
+                "structured_prev_summary": "核心事件：主角在废墟中发现密室，获得关键线索，新角色神秘登场。\n结尾状态：密室深处，气氛紧张，主角与新角色对峙。\n悬念钩子：密室深处传来未知生物的声音。\n待续线索：新角色的真实身份；密室深处的秘密。",
+                "foreshadowing_updates": [
+                    {"description": "密室中的神秘符号", "status": "planted", "scale": "medium", "priority": "medium", "related_characters": []}
+                ],
+                "character_changes": [],
+            }, ensure_ascii=False)
+
         if "角色" in combined or "character" in combined:
             return _json.dumps({
                 "name": "Mock 角色",
@@ -217,38 +247,42 @@ class LLMClient:
         system_prompt: str = "",
         **kwargs: Any,
     ) -> AsyncGenerator[str, None]:
-        """模拟流式输出：逐 chunk yield JSON 片段，兼容批量扩写解析。"""
+        """模拟流式输出：逐 chunk yield 纯文本增量（与真实 API 行为一致）。
+
+        当调用方通过 kwargs 传入 response_format（如 {"type": "json_object"}）时，
+        则 yield JSON 碎片，模拟 LLM 在 JSON 模式下的流式输出。
+        """
         import json as _json
 
-        # 批量扩写场景：返回含 chapters[].content 的 JSON
-        combined = (prompt + " " + system_prompt).lower()
-        if "扩写" in combined or "expand" in combined or "chapters" in combined:
-            chapter_text = (
-                "夜色如墨，星光稀疏地洒落在荒芜的大地上。"
-                "远处的山峦轮廓在月光下若隐若现，仿佛沉睡的巨兽。"
-                "一阵冷风掠过，带起了地上的枯叶，在空中打了几个旋儿后又轻轻落下。"
-                "在这寂静的夜里，一个孤独的身影正沿着古道缓缓前行。"
-                "他的步伐坚定而有力，每一步都踏在岁月的尘埃之上。"
-                "背包里装着的，不仅是简单的行囊，更是一段未完的旅程和心中不灭的执念。"
-            )
+        # 默认：纯文本增量（与真实 API 的 stream=True 行为一致）
+        full_text = (
+            "第1章：命运的序章\n\n"
+            "在遥远的艾泽拉斯大陆上，有一座被魔法笼罩的古老森林。"
+            "森林深处，一位年轻的法师正在研读一本泛黄的古籍。"
+            "忽然，窗外闪过一道耀眼的蓝光，整个城堡都为之震颤。"
+            "他知道，预言中的那一天，终于到来了。"
+        )
+
+        # 仅当调用方显式要求 JSON 输出时，才返回 JSON 格式
+        if kwargs.get("response_format"):
             mock_chapters = [
-                {"chapter_number": i + 1, "title": f"Mock 第{i+1}章", "content": chapter_text}
+                {
+                    "chapter_number": i + 1,
+                    "title": f"Mock 第{i+1}章",
+                    "content": (
+                        "夜色如墨，星光稀疏地洒落在荒芜的大地上。"
+                        "远处的山峦轮廓在月光下若隐若现，仿佛沉睡的巨兽。"
+                        "一阵冷风掠过，带起了地上的枯叶，在空中打了几个旋儿后又轻轻落下。"
+                    ),
+                }
                 for i in range(3)
             ]
-            full_json = _json.dumps({"chapters": mock_chapters}, ensure_ascii=False)
-        else:
-            full_text = (
-                "在遥远的艾泽拉斯大陆上，有一座被魔法笼罩的古老森林。"
-                "森林深处，一位年轻的法师正在研读一本泛黄的古籍。"
-                "忽然，窗外闪过一道耀眼的蓝光，整个城堡都为之震颤。"
-                "他知道，预言中的那一天，终于到来了。"
-            )
-            full_json = _json.dumps({"content": full_text}, ensure_ascii=False)
+            full_text = _json.dumps({"chapters": mock_chapters}, ensure_ascii=False)
 
         chunk_size = 5
-        for i in range(0, len(full_json), chunk_size):
+        for i in range(0, len(full_text), chunk_size):
             await asyncio.sleep(0.03)  # 30ms → 模拟打字机节奏
-            yield full_json[i : i + chunk_size]
+            yield full_text[i : i + chunk_size]
 
     # ------------------------------------------------------------------
     # OpenAI 兼容格式 — 一次性

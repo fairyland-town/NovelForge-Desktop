@@ -266,13 +266,19 @@ class LocalJsonDriver(StorageDriver):
                 pass
 
     def _delete_txt(self, chapter_number: int, workspace: str, novel_title: str) -> None:
-        """删除章节对应的 txt 导出文件（匹配章节号前缀）。"""
+        """删除章节对应的 txt 导出文件（匹配章节号前缀）。
+
+        兼容两种命名格式：
+        - 新格式：第0001章_标题.txt
+        - 旧格式：0001_标题.txt
+        """
         txt_dir = self._txt_dir(workspace, novel_title)
         if not txt_dir.exists():
             return
-        prefix = f"第{chapter_number:04d}章_"
+        new_prefix = f"第{chapter_number:04d}章_"
+        old_prefix = f"{chapter_number:04d}_"
         for f in txt_dir.iterdir():
-            if f.name.startswith(prefix) and f.suffix == '.txt':
+            if f.suffix == '.txt' and (f.name.startswith(new_prefix) or f.name.startswith(old_prefix)):
                 try:
                     f.unlink()
                     logger.info("TXT 已删除: %s", f)
@@ -335,7 +341,7 @@ class LocalJsonDriver(StorageDriver):
         return {k: v for k, v in data.items() if k != "content"}
 
     def save_chapter(self, chapter_number: int, data: dict[str, Any], workspace: str = "", novel_title: str = "") -> None:
-        """保存单章正文到独立文件，并同步更新索引缓存 + 自动导出 txt。"""
+        """保存单章正文到独立文件，并同步更新索引缓存。"""
         path = self._chapter_path(workspace, chapter_number, novel_title)
         path.parent.mkdir(parents=True, exist_ok=True)
         existing = self._atomic_read(path)
@@ -344,11 +350,14 @@ class LocalJsonDriver(StorageDriver):
         self._atomic_write(path, wrapped)
         # 同步更新索引
         self._update_index_entry(chapter_number, self._extract_meta(data), workspace, novel_title)
-        # 自动导出 txt（方便直接阅读）
+
+    def export_chapter_to_txt(self, chapter_number: int, data: dict[str, Any], workspace: str = "", novel_title: str = "") -> None:
+        """手动导出章节为 txt 文件（用户明确请求时调用）。"""
         try:
             self._export_txt(chapter_number, data, workspace, novel_title)
         except Exception as exc:
-            logger.warning("TXT 自动导出异常（不影响主流程）: %s", exc)
+            logger.warning("TXT 导出失败: %s", exc)
+            raise
 
     def load_chapter(self, chapter_number: int, workspace: str = "", novel_title: str = "") -> dict[str, Any] | None:
         """加载单章正文。"""

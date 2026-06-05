@@ -2,7 +2,7 @@
   CharacterStep — 智能主角初始化 + 可编辑网格卡片 + 动态配角追加
   ────────────────────────────────────────────── */
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { generateBatchCharacters, generateCharacter, generateExtraCharacter } from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
@@ -11,6 +11,8 @@ import Loading from '../common/Loading'
 import type { Character } from '../../types'
 import NovelTitleBanner from '../NovelTitleBanner'
 import { safeParseJson, looksLikeJsonBlob, stripJsonMarkers } from '../../utils/safeParseJson'
+import { Input } from '../ui/input'
+import { Textarea } from '../ui/textarea'
 
 /* ── 强力角色数据清洗 ─────────────────────────
   核心原则：
@@ -361,6 +363,14 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
       </h3>
       <p className="text-xs text-gray-400 dark:text-[#98989D]/70">点击字段可直接编辑</p>
      </div>
+     {/* ── 推演截断提示 ──────────────────── */}
+     <div className="mb-4 px-3 py-2 bg-blue-50 dark:bg-[#0A84FF]/[0.08] border border-blue-200 dark:border-[#0A84FF]/[0.2] rounded-lg text-[11px] text-blue-600 dark:text-blue-400/80 leading-relaxed">
+      💡 推演大纲时，角色信息有字数上限（所有角色合计 5000 字符）。
+      其中 <span className="font-medium">背景故事截断 300 字</span>、
+      <span className="font-medium">外貌截断 100 字</span>、
+      <span className="font-medium">核心动机截断 200 字</span>，
+      超出部分不会发送给 AI。请合理精简描述以获得最佳推演效果。
+     </div>
      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
       {characters.map((ch, i) => (
        <CharacterCard
@@ -385,8 +395,7 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
       <span>➕</span> 临时追加配角 / 强敌反派
      </h3>
      <div className="flex gap-3">
-      <input
-       className="flex-1 border border-amber-200 dark:border-[#FF9500]/[0.2] rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-amber-400 focus:border-amber-400 focus:outline-none bg-white dark:bg-[#2C2C2E]"
+      <Input
        placeholder="例如：王铁柱，一个在末世倒卖军火的独眼龙，性格贪婪但极其讲义气"
        value={character_extra_hint}
        onChange={(e) => {
@@ -641,10 +650,9 @@ function CharacterCard({
       首次出场章节
      </label>
      <div className="flex items-center gap-2">
-      <input
-       type="number"
+      <Input inputSize="sm" type="number"
        min={1}
-       className="w-24 border border-gray-200 dark:border-white/[0.08] rounded px-2 py-1 text-sm focus:ring-2 focus:ring-indigo-300 focus:outline-none"
+       className="w-24"
        value={character.first_appearance_chapter ?? ''}
        placeholder="第 1 章"
        onChange={(e) => {
@@ -715,10 +723,8 @@ function InlineField({
    <label className="block text-[10px] font-medium text-gray-400 dark:text-[#98989D]/70 mb-0.5 uppercase tracking-wide">
     {label}
    </label>
-   <input
-    className={`w-full border border-gray-200 dark:border-white/[0.08] rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 focus:outline-none bg-white dark:bg-[#2C2C2E] hover:border-gray-300 dark:border-white/[0.1] transition-colors ${
-     large ? 'font-semibold text-gray-800 dark:text-white' : 'text-gray-600 dark:text-white/70'
-    }`}
+   <Input inputSize="sm"
+    className={large ? 'font-semibold text-gray-800 dark:text-white' : 'text-gray-600 dark:text-white/70'}
     value={value}
     onChange={(e) => onChange(e.target.value)}
    />
@@ -744,8 +750,7 @@ function InlineArea({
    <label className="block text-[10px] font-medium text-gray-400 dark:text-[#98989D]/70 mb-0.5 uppercase tracking-wide">
     {label}
    </label>
-   <textarea
-    className="w-full border border-gray-200 dark:border-white/[0.08] rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 focus:outline-none bg-white dark:bg-[#2C2C2E] hover:border-gray-300 dark:border-white/[0.1] transition-colors text-gray-600 dark:text-white/70 resize-none"
+   <Textarea
     rows={rows}
     value={value}
     onChange={(e) => onChange(e.target.value)}
@@ -767,6 +772,10 @@ function InlineTags({
 }) {
  const [text, setText] = useState(values.join('、'))
 
+ useEffect(() => {
+  setText(values.join('、'))
+ }, [values])
+
  const handleBlur = () => {
   onChange(text.split(/[、,，]/).map((s) => s.trim()).filter(Boolean))
  }
@@ -781,8 +790,7 @@ function InlineTags({
     {label}
     <span className="font-normal lowercase ml-1">（顿号分隔）</span>
    </label>
-   <input
-    className="w-full border border-gray-200 dark:border-white/[0.08] rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 focus:outline-none bg-white dark:bg-[#2C2C2E] hover:border-gray-300 dark:border-white/[0.1] transition-colors text-gray-600 dark:text-white/70"
+   <Input inputSize="sm"
     value={text}
     onChange={(e) => setText(e.target.value)}
     onFocus={handleFocus}

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 """存档路由 — /api/archive/*
 
 企业级草稿箱双保险机制：
@@ -24,6 +24,10 @@ from data.random_ideas_manager import get_random_ideas_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/archive", tags=["archive"])
+
+# ── 后台任务锁 — 防止并发提取导致伏笔数据丢失 ──
+_extraction_lock = asyncio.Lock()
+_extracting_chapters: set[int] = set()  # 正在提取的章节号，用于去重
 
 
 class SaveDraftRequest(BaseModel):
@@ -55,6 +59,14 @@ class SaveDraftRequest(BaseModel):
     )
     volume_summaries: list[dict] = Field(default_factory=list, description="卷级摘要列表")
     novel_summary: dict | None = Field(default=None, description="全书级摘要")
+    book_description: str = Field(default="", description="本书简介（封面文案）")
+    volumes: list[dict] = Field(default_factory=list, description="卷结构列表")
+    arcs: list[dict] = Field(default_factory=list, description="故事弧线列表")
+    arc_summaries: list[dict] = Field(default_factory=list, description="弧线级摘要列表")
+    current_arc_index: int = Field(default=0, ge=0, description="当前活跃弧线索引")
+    foreshadowing: list[dict] = Field(default_factory=list, description="伏笔列表")
+    is_completed: bool = Field(default=False, description="是否已完成")
+    is_completing: bool = Field(default=False, description="是否进入完结收尾阶段")
 
 
 @router.get("/load")
@@ -190,11 +202,54 @@ async def save_chapter(
         raise HTTPException(status_code=500, detail=f"保存章节失败: {exc}") from exc
 
 
+@router.post("/chapter/{chapter_number}/export-txt")
+async def export_chapter_txt(
+    chapter_number: int, body: dict, ctx: tuple = Depends(get_novel_context)
+) -> dict:
+    """手动导出章节为 txt 文件（用户明确请求时调用）。"""
+    workspace, novel_title = ctx
+    try:
+        draft_manager.export_chapter_to_txt(chapter_number, body, workspace, novel_title)
+        return {"ok": True}
+    except Exception as exc:
+        logger.exception("章节 TXT 导出失败: 第%d章", chapter_number)
+        raise HTTPException(status_code=500, detail=f"章节 TXT 导出失败: {exc}") from exc
+
+
+@router.get("/chapter/{chapter_number}/metadata")
+async def get_chapter_metadata(
+    chapter_number: int, ctx: tuple = Depends(get_novel_context)
+) -> dict:
+    """获取章节元数据缓存（由后台 extract_chapter_metadata 生成）。
+
+    前端保存章节后轮询此接口，获取时间线/衔接摘要/伏笔/角色状态，
+    替代原来单独调用 generateTimelineUpdate 的 LLM 请求。
+    """
+    import json
+    from data.local_json_driver import _novel_dir
+
+    workspace, novel_title = ctx
+    cache_file = _novel_dir(workspace, novel_title) / f"metadata_cache_{chapter_number}.json"
+    if not cache_file.exists():
+        raise HTTPException(status_code=202, detail="元数据正在生成中，请稍后重试")
+    try:
+        with open(cache_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"读取元数据缓存失败: {exc}") from exc
+
+
 def _trigger_post_save_hooks(workspace: str, novel_title: str, chapter_number: int, chapter_data: dict) -> None:
     """触发章节保存后的后台异步任务。"""
     content = chapter_data.get("content", "")
     if not content or len(content) < 100:
-        return  # 内容太短，跳过
+        logger.info("第%d章内容仅%d字，跳过元数据提取（需100字以上）", chapter_number, len(content))
+        return
+
+    # 去重：同一章正在提取中，跳过重复触发
+    if chapter_number in _extracting_chapters:
+        logger.info("第%d章正在提取中，跳过重复触发", chapter_number)
+        return
 
     try:
         loop = asyncio.get_running_loop()
@@ -210,47 +265,431 @@ def _trigger_post_save_hooks(workspace: str, novel_title: str, chapter_number: i
 async def _extract_and_update_state(
     workspace: str, novel_title: str, chapter_number: int, content: str, chapter_data: dict,
 ) -> None:
-    """后台任务：从章节中提取角色状态和伏笔更新。"""
+    """后台任务：合并调用 extract_chapter_metadata 一次性提取全部元数据。"""
     try:
-        from services.state_extraction_service import StateExtractionService
+        # 等锁最多 120 秒，超时则放弃（防止全局死锁）
+        await asyncio.wait_for(_extraction_lock.acquire(), timeout=120)
+    except asyncio.TimeoutError:
+        logger.warning("元数据提取锁等待超时，跳过第%d章提取", chapter_number)
+        return
+    try:
+        await _do_extraction(workspace, novel_title, chapter_number, content, chapter_data)
+    finally:
+        _extraction_lock.release()
+
+
+async def _do_extraction(
+    workspace: str, novel_title: str, chapter_number: int, content: str, chapter_data: dict,
+) -> None:
+    """实际提取逻辑（在锁保护下执行）。"""
+    _extracting_chapters.add(chapter_number)
+    logger.info("开始提取第%d章元数据...", chapter_number)
+    try:
+        from services.generation_service import GenerationService
         from data.character_registry import get_character_registry
-        from data.foreshadowing_registry import get_foreshadowing_registry
+        from services.foreshadowing_service import get_foreshadowing_service
+
+        service = GenerationService()
 
         # 获取已知角色名
         char_registry = get_character_registry(workspace, novel_title)
         known_names = list(char_registry.get_all().keys())
 
         # 获取已有伏笔描述
-        fs_registry = get_foreshadowing_registry(workspace, novel_title)
-        existing_fs = [t.description for t in fs_registry.get_planted()]
+        fs_service = get_foreshadowing_service(workspace, novel_title)
+        open_items = fs_service.get_open()
+        existing_fs = [item.get("content", "") for item in open_items]
 
-        # 提取
-        extractor = StateExtractionService()
-        result = await extractor.extract(
+        # 从磁盘加载 plot_outline（用于伏笔回收目标推荐）
+        plot_outline = None
+        try:
+            from data import draft_manager
+            from shared.schemas import PlotOutline
+            draft_data = draft_manager.load(workspace=workspace, novel_title=novel_title)
+            if draft_data:
+                plot_dict = draft_data.get("plot")
+                if plot_dict:
+                    plot_outline = PlotOutline(**plot_dict)
+        except Exception as exc:
+            logger.debug("加载 plot_outline 失败（跳过伏笔回收推荐）: %s", exc)
+
+        # 合并调用：一次 LLM 提取全部元数据（world/characters 不传，由前端单独调用时提供）
+        logger.debug("第%d章元数据提取: 正文长度=%d字, 已知角色=%d, 已有伏笔=%d",
+                      chapter_number, len(content), len(known_names), len(existing_fs))
+        metadata = await service.extract_chapter_metadata(
             chapter_content=content,
             chapter_number=chapter_number,
             character_names=known_names,
             existing_foreshadowing=existing_fs,
+            plot=plot_outline,
         )
+        _meta_keys = list(metadata.keys()) if isinstance(metadata, dict) else type(metadata).__name__
+        logger.info("第%d章 LLM 返回 keys: %s", chapter_number, _meta_keys)
+        if isinstance(metadata, dict):
+            for _k, _v in metadata.items():
+                if isinstance(_v, str):
+                    logger.info("  %s (str, %d字): %s...", _k, len(_v), _v[:80])
+                elif isinstance(_v, list):
+                    logger.info("  %s (list, %d项)", _k, len(_v))
+                elif isinstance(_v, dict):
+                    logger.info("  %s (dict, keys=%s)", _k, list(_v.keys())[:10])
+
+        # 类型安全辅助函数（LLM 返回的字段可能是字符串而非列表）
+        def _ensure_list(v):
+            if isinstance(v, list):
+                return v
+            if isinstance(v, str):
+                return [s.strip() for s in v.split("；") if s.strip()] if "；" in v else ([v] if v else [])
+            return []
+
+        def _ensure_dict(v):
+            if isinstance(v, dict):
+                return v
+            if isinstance(v, list):
+                # LLM 有时返回 ["关系1", "关系2"] 而非 {"角色": "关系"}
+                return {item: "" for item in v if isinstance(item, str)} if v else {}
+            return {}
 
         # 更新角色注册表
-        if result.character_changes:
-            char_registry.apply_extraction(result.character_changes, chapter_number)
-            logger.info("角色状态更新: 第%d章, %d 个角色", chapter_number, len(result.character_changes))
+        character_changes = metadata.get("character_changes", [])
+        if character_changes:
+            from services.state_extraction_service import CharacterStateChange
+            changes = [
+                CharacterStateChange(
+                    name=c.get("name", ""),
+                    current_level=c.get("current_level", ""),
+                    status=c.get("status", ""),
+                    location=c.get("location", ""),
+                    key_items=_ensure_list(c.get("key_items", [])),
+                    relationships=_ensure_dict(c.get("relationships", {})),
+                    significant_events=_ensure_list(c.get("significant_events", [])),
+                )
+                for c in character_changes if c.get("name")
+            ]
+            if changes:
+                char_registry.apply_extraction(changes, chapter_number)
+                logger.info("角色状态更新: 第%d章, %d 个角色", chapter_number, len(changes))
 
-        # 更新伏笔注册表
-        if result.foreshadowing_updates:
-            fs_registry.apply_extraction(result.foreshadowing_updates, chapter_number)
-            logger.info("伏笔更新: 第%d章, %d 条", chapter_number, len(result.foreshadowing_updates))
+        # 更新伏笔
+        foreshadowing_updates = metadata.get("foreshadowing_updates", [])
+        if foreshadowing_updates:
+            from services.state_extraction_service import ForeshadowingUpdate
+            updates = [
+                ForeshadowingUpdate(
+                    description=f.get("description", ""),
+                    status=f.get("status", "planted"),
+                    scale=f.get("scale", "medium"),
+                    priority=f.get("priority", "medium"),
+                    related_characters=_ensure_list(f.get("related_characters", [])),
+                    target_volume=f.get("target_volume"),
+                    target_arc=f.get("target_arc"),
+                    target_milestone=f.get("target_milestone"),
+                    target_chapter_hint=f.get("target_chapter_hint"),
+                    recommend_reason=f.get("recommend_reason"),
+                )
+                for f in foreshadowing_updates if f.get("description")
+            ]
+            if updates:
+                changes = _apply_foreshadowing_extraction(fs_service, updates, chapter_number)
+                logger.info("伏笔更新: 第%d章, %d 条变更", chapter_number, changes)
 
-        # 自动摘要刷新（每 10 章）
-        from services.auto_summary_refresh import should_refresh
-        if should_refresh(chapter_number):
-            logger.info("第%d章触发自动摘要刷新", chapter_number)
-            # 此处可扩展为自动刷新 novel_summary 和 volume_summary
+        # 标准化元数据结构后保存（防止 LLM 返回格式不一致）
+        normalized = _normalize_metadata(metadata)
+
+        # 强制兜底：如果 normalization 后 summary 仍为空，直接从原始数据深度搜索填入
+        if not normalized.get("summary"):
+            _found = _deep_find_summary(metadata)
+            if _found:
+                normalized["summary"] = _found
+                logger.info("第%d章 summary 通过深度搜索恢复（%d字）", chapter_number, len(_found))
+        if not normalized.get("structured_prev_summary"):
+            _found = _deep_find_summary(metadata)
+            if _found:
+                normalized["structured_prev_summary"] = _found
+
+        # 最终校验：深度搜索也没找到 → 跳过缓存
+        if not normalized.get("summary") and not normalized.get("structured_prev_summary"):
+            logger.warning(
+                "第%d章元数据提取结果为空，跳过缓存写入。原始数据 keys: %s",
+                chapter_number, list(metadata.keys()) if isinstance(metadata, dict) else type(metadata).__name__,
+            )
+            return
+        _save_metadata_cache(workspace, novel_title, chapter_number, normalized)
+        logger.info("第%d章元数据提取完成", chapter_number)
 
     except Exception as exc:
-        logger.warning("后台状态提取失败: %s", exc)
+        logger.warning("第%d章元数据提取失败: %s", chapter_number, exc)
+    finally:
+        _extracting_chapters.discard(chapter_number)
+
+
+def _deep_find_summary(data) -> str:
+    """从 LLM 原始返回中深度搜索 summary 内容（兼容任意 key 命名）。
+
+    递归检查：
+    1. 顶层已知 key（中英文）
+    2. 嵌套 dict 中的已知 key
+    3. 第一个非空的长字符串值（>50 字，可能是摘要）
+    """
+    if not isinstance(data, dict):
+        return ""
+
+    # 已知 summary key（中英文全覆盖）
+    _summary_keys = {
+        "summary", "摘要", "剧情摘要", "章节摘要",
+        "structured_prev_summary", "衔接摘要", "前情提要",
+    }
+
+    # 1. 顶层直接查找
+    for k in _summary_keys:
+        v = data.get(k)
+        if isinstance(v, str) and len(v) > 20:
+            return v
+        if isinstance(v, dict):
+            # structured_prev_summary 可能是 dict
+            joined = "\n".join(str(val) for val in v.values() if val)
+            if len(joined) > 20:
+                return joined
+
+    # 2. 嵌套 dict 中查找
+    for k, v in data.items():
+        if isinstance(v, dict):
+            for sk in _summary_keys:
+                sv = v.get(sk)
+                if isinstance(sv, str) and len(sv) > 20:
+                    return sv
+
+    # 3. 兜底：第一个长度 > 50 的字符串值（最可能是摘要）
+    for k, v in data.items():
+        if isinstance(v, str) and len(v) > 50:
+            return v
+    for k, v in data.items():
+        if isinstance(v, dict):
+            for sk, sv in v.items():
+                if isinstance(sv, str) and len(sv) > 50:
+                    return sv
+
+    return ""
+
+
+def _normalize_metadata(raw: dict) -> dict:
+    """标准化 LLM 返回的元数据，确保前端收到一致的结构。
+
+    处理以下不一致：
+    - 顶层 key: 中文 key / time_line_memory / time_line / 扁平字段
+    - 嵌套字段: 中文字段名 / 英文字段名
+    - structured_prev_summary: 字符串 / 对象
+    - character_changes 中的列表字段可能是字符串
+    """
+    # 0. 兼容中文 key（LLM 常见行为：用中文做 JSON key）
+    _cn_key_map = {
+        "时间线记忆": "time_line_memory",
+        "衔接摘要": "structured_prev_summary",
+        "伏笔更新": "foreshadowing_updates",
+        "角色状态变化": "character_changes",
+    }
+    for cn, en in _cn_key_map.items():
+        if cn in raw and en not in raw:
+            raw[en] = raw[cn]
+
+    # 0b. 兼容时间线嵌套字段的中文名
+    _cn_tl_map = {
+        "摘要": "summary", "剧情摘要": "summary",
+        "状态变更": "state_changes", "不可逆变化": "state_changes",
+        "场景位置": "scene_location", "场景地点": "scene_location",
+        "情绪状态": "emotional_state", "情绪基调": "emotional_state",
+        "悬念": "cliffhanger", "结尾悬念": "cliffhanger",
+        "待办事项": "pending_actions", "未完成动作": "pending_actions",
+        "张力等级": "tension_level",
+    }
+    for tl_src_key in ("time_line_memory", "time_line"):
+        tl_obj = raw.get(tl_src_key)
+        if isinstance(tl_obj, dict):
+            for cn, en in _cn_tl_map.items():
+                if cn in tl_obj and en not in tl_obj:
+                    tl_obj[en] = tl_obj[cn]
+
+    # 0c. 兼容 character_changes 数组元素的中文字段名
+    _cn_char_map = {
+        "角色名": "name", "名称": "name",
+        "实力等级": "current_level", "等级": "current_level",
+        "状态": "status",
+        "位置": "location", "所在位置": "location",
+        "关键物品": "key_items", "持有物品": "key_items",
+        "关系": "relationships", "人物关系": "relationships",
+        "重大事件": "significant_events", "事件": "significant_events",
+    }
+    char_changes_raw = raw.get("character_changes", [])
+    if isinstance(char_changes_raw, list):
+        for c in char_changes_raw:
+            if isinstance(c, dict):
+                for cn, en in _cn_char_map.items():
+                    if cn in c and en not in c:
+                        c[en] = c[cn]
+
+    # 0d. 兼容 foreshadowing_updates 数组元素的中文字段名
+    _cn_fs_map = {
+        "描述": "description", "伏笔描述": "description",
+        "状态": "status",
+        "规模": "scale",
+        "优先级": "priority",
+        "相关角色": "related_characters",
+        "伏笔文本": "planted_text",
+    }
+    fs_updates_raw = raw.get("foreshadowing_updates", [])
+    if isinstance(fs_updates_raw, list):
+        for f in fs_updates_raw:
+            if isinstance(f, dict):
+                for cn, en in _cn_fs_map.items():
+                    if cn in f and en not in f:
+                        f[en] = f[cn]
+
+    # 1. 提取时间线字段（兼容多种 key 名）
+    tl_keys = ["summary", "state_changes", "scene_location", "emotional_state",
+                "cliffhanger", "pending_actions", "tension_level"]
+    tl_source = raw.get("time_line_memory") or raw.get("time_line") or raw
+    if not isinstance(tl_source, dict):
+        tl_source = {}
+
+    timeline = {}
+    for k in tl_keys:
+        timeline[k] = tl_source.get(k, raw.get(k, "" if k != "tension_level" else 3))
+
+    # 1b. 兜底：如果 summary 仍为空，从原始数据中深度搜索
+    if not timeline.get("summary"):
+        timeline["summary"] = _deep_find_summary(raw)
+
+    # 2. 标准化 structured_prev_summary 为字符串
+    prev_sum = raw.get("structured_prev_summary", "")
+    if isinstance(prev_sum, dict):
+        prev_sum = "\n".join(f"{k}：{v}" for k, v in prev_sum.items() if v)
+    elif not isinstance(prev_sum, str):
+        prev_sum = str(prev_sum) if prev_sum else timeline.get("summary", "")
+
+    # 3. 标准化 character_changes 中的列表字段
+    char_changes = raw.get("character_changes", [])
+    if isinstance(char_changes, list):
+        for c in char_changes:
+            if isinstance(c, dict):
+                for field in ("key_items", "significant_events"):
+                    v = c.get(field, [])
+                    if isinstance(v, str):
+                        c[field] = [s.strip() for s in v.split("；") if s.strip()] if "；" in v else ([v] if v else [])
+                r = c.get("relationships", {})
+                if isinstance(r, str):
+                    c["relationships"] = {} if r in ("无", "无变化", "") else {r: ""}
+
+    # 4. 标准化 foreshadowing_updates 中的 related_characters
+    fs_updates = raw.get("foreshadowing_updates", [])
+    if isinstance(fs_updates, list):
+        for f in fs_updates:
+            if isinstance(f, dict):
+                rc = f.get("related_characters", [])
+                if isinstance(rc, str):
+                    f["related_characters"] = [rc] if rc else []
+
+    return {
+        **timeline,
+        "structured_prev_summary": prev_sum,
+        "foreshadowing_updates": fs_updates,
+        "character_changes": char_changes,
+    }
+
+
+def _save_metadata_cache(workspace: str, novel_title: str, chapter_number: int, metadata: dict) -> None:
+    """将提取的元数据保存到文件，供前端读取。"""
+    import json
+    from data.local_json_driver import _novel_dir
+    cache_dir = _novel_dir(workspace, novel_title)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = cache_dir / f"metadata_cache_{chapter_number}.json"
+    try:
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(metadata, f, ensure_ascii=False, indent=2, default=str)
+    except Exception as exc:
+        logger.warning("元数据缓存保存失败: %s", exc)
+
+
+def _apply_foreshadowing_extraction(
+    fs_service, extraction: list, chapter_number: int,
+) -> int:
+    """应用伏笔提取结果到统一伏笔服务，返回变更数。"""
+
+    def _to_list(v):
+        if isinstance(v, list):
+            return v
+        if isinstance(v, str):
+            return [v] if v else []
+        return []
+
+    def _target_fields(update) -> dict:
+        """提取伏笔回收目标字段（如有）。"""
+        fields = {}
+        for attr in ("target_volume", "target_arc", "target_milestone",
+                      "target_chapter_hint", "recommend_reason"):
+            val = getattr(update, attr, None)
+            if val is not None:
+                fields[attr] = val
+        return fields
+
+    count = 0
+    for update in extraction:
+        content = update.description.strip()
+        if not content:
+            continue
+
+        # 尝试匹配已有伏笔
+        matched = fs_service._find_matching_item(content)
+
+        if update.status in ("partially_resolved", "resolved"):
+            if matched:
+                new_status = update.status
+                existing_chars = _to_list(matched.get("related_characters", []))
+                new_chars = _to_list(update.related_characters)
+                fs_service.update(matched["id"], {
+                    "status": new_status,
+                    "related_characters": list(set(existing_chars + new_chars)),
+                    **({"resolved_chapter": chapter_number} if new_status == "resolved" else {}),
+                })
+                count += 1
+            else:
+                # 没找到匹配，当作新伏笔记录
+                fs_service.add({
+                    "content": content,
+                    "planted_chapter": chapter_number,
+                    "scale": update.scale,
+                    "priority": update.priority,
+                    "related_characters": update.related_characters,
+                    "source": "ai_detected",
+                    "status": "open",
+                    **_target_fields(update),
+                })
+                count += 1
+        elif update.status == "planted":
+            if not matched:
+                fs_service.add({
+                    "content": content,
+                    "planted_chapter": chapter_number,
+                    "scale": update.scale,
+                    "priority": update.priority,
+                    "related_characters": update.related_characters,
+                    "source": "ai_detected",
+                    "status": "open",
+                    **_target_fields(update),
+                })
+                count += 1
+            else:
+                # 已存在，更新关联角色
+                existing_chars2 = _to_list(matched.get("related_characters", []))
+                new_chars2 = _to_list(update.related_characters)
+                fs_service.update(matched["id"], {
+                    "related_characters": list(set(existing_chars2 + new_chars2)),
+                })
+                count += 1
+        else:
+            logger.warning("未知的伏笔状态: %s, 跳过处理", update.status)
+
+    return count
 
 
 async def _run_consistency_check(
@@ -327,19 +766,18 @@ async def get_character_registry(ctx: tuple = Depends(get_novel_context)) -> dic
 
 @router.get("/registry/foreshadowing")
 async def get_foreshadowing_registry(ctx: tuple = Depends(get_novel_context)) -> dict:
-    """获取伏笔注册表。"""
+    """获取伏笔注册表（兼容旧接口，实际读取统一伏笔数据）。"""
     workspace, novel_title = ctx
     try:
-        from data.foreshadowing_registry import get_foreshadowing_registry
-        registry = get_foreshadowing_registry(workspace, novel_title)
-        from dataclasses import asdict
-        planted = [asdict(t) for t in registry.get_planted()]
-        resolved = [asdict(t) for t in registry.get_resolved()]
+        from services.foreshadowing_service import get_foreshadowing_service
+        fs_service = get_foreshadowing_service(workspace, novel_title)
+        open_items = fs_service.get_open()
+        resolved_items = fs_service.get_resolved()
         return {
-            "planted": planted,
-            "resolved": resolved,
-            "planted_count": len(planted),
-            "resolved_count": len(resolved),
+            "planted": open_items,
+            "resolved": resolved_items,
+            "planted_count": len(open_items),
+            "resolved_count": len(resolved_items),
         }
     except Exception as exc:
         logger.exception("获取伏笔注册表失败")
@@ -368,7 +806,7 @@ async def rebuild_registries(ctx: tuple = Depends(get_novel_context)) -> dict:
     workspace, novel_title = ctx
     try:
         from data.character_registry import get_character_registry
-        from data.foreshadowing_registry import get_foreshadowing_registry
+        from services.foreshadowing_service import get_foreshadowing_service
         from services.state_extraction_service import StateExtractionService
 
         chapters = draft_manager.list_chapters(workspace, novel_title)
@@ -376,7 +814,7 @@ async def rebuild_registries(ctx: tuple = Depends(get_novel_context)) -> dict:
             return {"ok": True, "processed": 0, "message": "没有已保存的章节"}
 
         char_registry = get_character_registry(workspace, novel_title)
-        fs_registry = get_foreshadowing_registry(workspace, novel_title)
+        fs_service = get_foreshadowing_service(workspace, novel_title)
         extractor = StateExtractionService()
 
         processed = 0
@@ -389,7 +827,8 @@ async def rebuild_registries(ctx: tuple = Depends(get_novel_context)) -> dict:
                 continue
 
             known_names = list(char_registry.get_all().keys())
-            existing_fs = [t.description for t in fs_registry.get_planted()]
+            open_items = fs_service.get_open()
+            existing_fs = [item.get("content", "") for item in open_items]
 
             result = await extractor.extract(
                 chapter_content=ch_data["content"],
@@ -401,14 +840,16 @@ async def rebuild_registries(ctx: tuple = Depends(get_novel_context)) -> dict:
             if result.character_changes:
                 char_registry.apply_extraction(result.character_changes, ch_num)
             if result.foreshadowing_updates:
-                fs_registry.apply_extraction(result.foreshadowing_updates, ch_num)
+                _apply_foreshadowing_extraction(
+                    fs_service, result.foreshadowing_updates, ch_num,
+                )
             processed += 1
 
         return {
             "ok": True,
             "processed": processed,
             "characters": len(char_registry.get_all()),
-            "foreshadowing_planted": len(fs_registry.get_planted()),
+            "foreshadowing_open": len(fs_service.get_open()),
         }
     except Exception as exc:
         logger.exception("重建注册表失败")

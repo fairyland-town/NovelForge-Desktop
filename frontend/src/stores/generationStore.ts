@@ -3,7 +3,15 @@
     使用 persist 中间件自动持久化到 localStorage
    ────────────────────────────────────────────── */
 
-import { finalizeDraftBackend, saveChapterContent } from '../services/api'
+import {
+  finalizeDraftBackend,
+  saveChapterContent,
+  ForeshadowingData,
+  loadForeshadowing,
+  updateForeshadowingAPI,
+  deleteForeshadowingAPI,
+  resolveForeshadowingAPI,
+} from '../services/api'
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type {
@@ -171,6 +179,10 @@ interface GenerationState {
   /** 弧线级摘要列表 */
   arcSummaries: ArcSummary[]
 
+  /* ── 伏笔系统 ──────────────────────── */
+  /** 伏笔列表 */
+  foreshadowing: ForeshadowingData[]
+
   /** 设置 AI 一键生成的本书简介 */
   setBookDescription: (text: string) => void
 
@@ -188,7 +200,7 @@ interface GenerationState {
   /** 决赛完结：清除 localStorage 存档，重置所有状态 + 阅后即焚 */
   finalizeNovel: () => void
 
-  setChapter: (ch: Chapter | null) => void
+  setChapter: (ch: Chapter | null, skipSave?: boolean) => void
   setPlotIdea: (text: string) => void
   setGenerating: (v: boolean) => void
   addTimelineEntry: (entry: TimelineEntry) => void
@@ -224,7 +236,7 @@ interface GenerationState {
   /** 设置 AI 智能生成的书名 */
   setNovelTitle: (title: string) => void
   /** 添加一章到已生成章节列表（按序号排序，重复则替换） */
-  addChapter: (ch: Chapter) => void
+  addChapter: (ch: Chapter, skipSave?: boolean) => void
   /** 删除指定章节 */
   removeChapter: (chapterNumber: number) => void
   /** 删除指定章节的时间线条目 */
@@ -285,6 +297,22 @@ interface GenerationState {
   setCompleting: (v: boolean) => void
   /** 设置已完成状态 */
   setCompleted: (v: boolean) => void
+
+  /* ── 伏笔系统 actions ──────────────── */
+  /** 从后端加载所有伏笔 */
+  loadForeshadowingFromBackend: () => Promise<void>
+  /** 添加伏笔（仅本地） */
+  addForeshadowing: (fs: ForeshadowingData) => void
+  /** 更新伏笔（同步后端） */
+  updateForeshadowing: (id: string, updates: Partial<ForeshadowingData>) => void
+  /** 删除伏笔（同步后端） */
+  deleteForeshadowing: (id: string) => void
+  /** 标记伏笔为已回收（同步后端） */
+  resolveForeshadowing: (id: string, chapterNumber: number) => void
+  /** 设置伏笔列表 */
+  setForeshadowing: (list: ForeshadowingData[]) => void
+  /** 获取进行中的伏笔列表（open + partially_resolved） */
+  getOpenForeshadowing: () => ForeshadowingData[]
 }
 
 /* ── 辅助类型 ────────────────────────────── */
@@ -292,6 +320,7 @@ interface ChapterOutlineItem {
   order: number
   title: string
   description: string
+  tension_level: number
 }
 
 const initialState = {
@@ -362,6 +391,9 @@ const initialState = {
   arcs: [] as StoryArc[],
   currentArcIndex: 0,
   arcSummaries: [] as ArcSummary[],
+
+  /* ── 伏笔系统默认值 ────── */
+  foreshadowing: [] as ForeshadowingData[],
 }
 
 export const useGenerationStore = create<GenerationState>()(
@@ -403,14 +435,16 @@ export const useGenerationStore = create<GenerationState>()(
         }),
 
       setPlot: (p) => set({ plot: p }),
-      setChapter: (ch) => {
+      setChapter: (ch, skipSave) => {
         if (ch && ch.content) {
-          // 同步备份到 localStorage（防止异步保存未完成时页面关闭导致丢失）
+          // 同步备份到 localStorage（无论 skipSave 与否，确保页面切换不丢失）
           backupChapterContent(ch.chapter_number, ch)
-          // 异步保存章节正文到后端按章存储（不阻塞 UI）
-          saveChapterContent(ch.chapter_number, ch)
-            .then(() => { clearChapterBackup(ch.chapter_number) })
-            .catch(() => {})
+          if (!skipSave) {
+            // 异步保存章节正文到后端按章存储（不阻塞 UI）
+            saveChapterContent(ch.chapter_number, ch)
+              .then(() => { clearChapterBackup(ch.chapter_number) })
+              .catch((e) => { console.warn(`章节 ${ch.chapter_number} 保存失败（已备份到 localStorage）:`, e) })
+          }
           // chapters[] 只存储元数据（不含 content），防止 localStorage 膨胀
           const meta = { ...ch, content: '' }
           set((s) => {
@@ -487,6 +521,7 @@ export const useGenerationStore = create<GenerationState>()(
             order: newOrder,
             title: '新情节片段',
             description: '请描述此小节的情节展开...',
+            tension_level: 3,
           }
           items.splice(insertAt, 0, newItem)
           // 重新编号
@@ -512,14 +547,14 @@ export const useGenerationStore = create<GenerationState>()(
       setBookDescription: (text) => set({ book_description: text }),
       setNovelTitle: (title) => set({ novel_title: title }),
 
-      addChapter: (ch) => {
-        if (ch.content) {
+      addChapter: (ch, skipSave) => {
+        if (ch.content && !skipSave) {
           // 同步备份到 localStorage（防止异步保存未完成时页面关闭导致丢失）
           backupChapterContent(ch.chapter_number, ch)
           // 异步保存章节正文到后端
           saveChapterContent(ch.chapter_number, ch)
             .then(() => { clearChapterBackup(ch.chapter_number) })
-            .catch(() => {})
+            .catch((e) => { console.warn(`章节 ${ch.chapter_number} 保存失败（已备份到 localStorage）:`, e) })
         }
         // chapters[] 只存储元数据
         const meta = { ...ch, content: '' }
@@ -622,7 +657,27 @@ export const useGenerationStore = create<GenerationState>()(
 
       updateChapter: (key, value) =>
         set((s) => {
-          if (!s.chapter) return s
+          if (!s.chapter) {
+            // 章节不存在时，创建一个空章节骨架，使用户可直接在文本框中编辑
+            const now = new Date().toISOString()
+            const defaultChapter: Chapter = {
+              id: crypto.randomUUID(),
+              plot_id: '',
+              act_order: null,
+              arc_id: null,
+              volume_order: null,
+              chapter_number: 1,
+              title: '',
+              content: '',
+              word_count: 0,
+              summary: null,
+              status: 'drafting',
+              version: 1,
+              created_at: now,
+              updated_at: now,
+            }
+            return { chapter: { ...defaultChapter, [key]: value } }
+          }
           return { chapter: { ...s.chapter, [key]: value } }
         }),
 
@@ -670,6 +725,77 @@ export const useGenerationStore = create<GenerationState>()(
       /* ── 完结流程 actions ──────────────── */
       setCompleting: (v) => set({ isCompleting: v }),
       setCompleted: (v) => set({ isCompleted: v }),
+
+      /* ── 伏笔系统 actions ──────────────── */
+      /** 从后端加载所有伏笔到 store */
+      loadForeshadowingFromBackend: async () => {
+        try {
+          const items = await loadForeshadowing()
+          set({ foreshadowing: items })
+        } catch (e) {
+          console.warn('加载伏笔数据失败:', e)
+        }
+      },
+
+      /** 添加伏笔（仅本地，用于 detect 返回后直接添加） */
+      addForeshadowing: (fs) =>
+        set((state) => ({
+          foreshadowing: [...state.foreshadowing, fs],
+        })),
+
+      /** 更新伏笔（同步后端 + 本地） */
+      updateForeshadowing: async (id, updates) => {
+        try {
+          await updateForeshadowingAPI(id, updates)
+        } catch (e) {
+          console.warn('后端更新伏笔失败，仅更新本地:', e)
+        }
+        set((state) => ({
+          foreshadowing: state.foreshadowing.map((fs) =>
+            fs.id === id ? { ...fs, ...updates, updated_at: new Date().toISOString() } : fs
+          ),
+        }))
+      },
+
+      /** 删除伏笔（同步后端 + 本地） */
+      deleteForeshadowing: async (id) => {
+        try {
+          await deleteForeshadowingAPI(id)
+        } catch (e) {
+          console.warn('后端删除伏笔失败，仅删除本地:', e)
+        }
+        set((state) => ({
+          foreshadowing: state.foreshadowing.filter((fs) => fs.id !== id),
+        }))
+      },
+
+      /** 标记伏笔为已回收（同步后端 + 本地） */
+      resolveForeshadowing: async (id, chapterNumber) => {
+        try {
+          await resolveForeshadowingAPI(id, chapterNumber)
+        } catch (e) {
+          console.warn('后端标记回收失败，仅更新本地:', e)
+        }
+        set((state) => ({
+          foreshadowing: state.foreshadowing.map((fs) =>
+            fs.id === id
+              ? {
+                  ...fs,
+                  status: 'resolved' as const,
+                  resolved_chapter: chapterNumber,
+                  updated_at: new Date().toISOString(),
+                }
+              : fs
+          ),
+        }))
+      },
+
+      setForeshadowing: (list) => set({ foreshadowing: list }),
+
+      getOpenForeshadowing: () => {
+        const state = _get()
+        return state.foreshadowing.filter((fs) => fs.status === 'open' || fs.status === 'partially_resolved')
+      },
     }),
     {
       name: getProgressKey(),
@@ -682,11 +808,11 @@ export const useGenerationStore = create<GenerationState>()(
         if (persisted.chapter && persisted.chapter.content) {
           persisted.chapter = { ...persisted.chapter, content: '' }
         }
-        // timeline 只保留 chapter_number + summary 前 80 字 + state_changes 前 30 字
+        // timeline 只保留 chapter_number + summary 前 500 字 + state_changes 前 200 字
         persisted.timeline = persisted.timeline.map((t) => ({
           ...t,
-          summary: t.summary?.slice(0, 80) ?? '',
-          state_changes: t.state_changes?.slice(0, 30) ?? undefined,
+          summary: t.summary?.slice(0, 500) ?? '',
+          state_changes: t.state_changes?.slice(0, 200) ?? undefined,
         }))
         // volumeSummaries 只保留核心字段 + summary 前 120 字
         persisted.volumeSummaries = persisted.volumeSummaries.map((v) => ({

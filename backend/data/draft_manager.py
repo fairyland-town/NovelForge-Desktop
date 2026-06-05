@@ -244,6 +244,16 @@ def delete_chapter(chapter_number: int, workspace: str = "", novel_title: str = 
         logger.exception("章节删除失败: %s", exc)
 
 
+def export_chapter_to_txt(chapter_number: int, chapter_data: dict, workspace: str = "", novel_title: str = "") -> None:
+    """手动导出章节为 txt 文件（用户明确请求时调用）。"""
+    try:
+        _get_driver().export_chapter_to_txt(chapter_number, chapter_data, workspace, novel_title)
+        logger.info("章节 TXT 导出成功: 第%d章 (workspace=%s, novel=%s)", chapter_number, workspace, novel_title)
+    except Exception as exc:
+        logger.exception("章节 TXT 导出失败: %s", exc)
+        raise RuntimeError(f"章节 TXT 导出失败: {exc}") from exc
+
+
 def list_chapters(workspace: str = "", novel_title: str = "") -> list[dict]:
     """获取所有章节的元数据列表（不含 content）。"""
     try:

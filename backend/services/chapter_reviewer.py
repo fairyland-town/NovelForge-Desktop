@@ -103,6 +103,129 @@ class ChapterReviewer:
 
         return self._parse_review_result(raw, chapter_number)
 
+    async def review_and_validate(
+        self,
+        chapter_content: str,
+        chapter_number: int,
+        recent_summaries: str = "",
+        arc_context: str = "",
+        character_states: str = "",
+        world_rules: str = "",
+        recent_timeline: str = "",
+    ) -> dict:
+        """合并章节审核与一致性校验为单次 LLM 调用。
+
+        替代原 ChapterReviewer.review() + ConsistencyValidator.validate_chapter()。
+
+        Returns:
+            {"review": ReviewResult, "consistency": {"consistent": bool, "issues": [...]}}
+        """
+        if not chapter_content.strip():
+            return {
+                "review": ReviewResult(
+                    passed=True, total_score=100, summary="空章节，跳过审核",
+                    chapter_number=chapter_number,
+                ),
+                "consistency": {"consistent": True, "issues": []},
+            }
+
+        system_prompt = (
+            "你是一位严谨的小说编辑，同时承担「质量审核」和「一致性校验」两项任务。\n\n"
+            "【质量审核 — 五维度评分】\n"
+            "1. arc_alignment — 弧线合规性（高权重）\n"
+            "2. continuity — 连续性（高权重）\n"
+            "3. plot_holes — 剧情合理性（高权重）\n"
+            "4. character_consistency — 角色一致性（中权重）\n"
+            "5. transition_natural — 衔接自然度（中权重）\n"
+            "每维度 0-100 分，低于 50 的高权重维度直接判定不通过。总分 < 70 也不通过。\n\n"
+            "【一致性校验 — 四维度检查】\n"
+            "1. 角色状态一致性 — 实力、伤势、物品、位置是否矛盾\n"
+            "2. 时间线一致性 — 本章事件是否与既定事实矛盾\n"
+            "3. 世界观一致性 — 是否违反已建立的世界规则\n"
+            "4. 剧情逻辑 — 是否存在明显剧情漏洞\n\n"
+            "请严格按以下 JSON 格式输出，不要包含 Markdown 代码块标记：\n"
+            '{"review": {"total_score": 数字, "passed": true/false, "summary": "整体评价", '
+            '"dimensions": [{"name":"维度名","score":分数,"issues":["问题1"]}]}, '
+            '"consistency": {"consistent": true/false, '
+            '"issues": [{"severity":"warning/error","category":"类别","description":"描述","suggestion":"建议"}]}}'
+        )
+
+        context_parts = []
+        if character_states:
+            context_parts.append(f"【角色状态记录】\n{character_states}")
+        if recent_timeline:
+            context_parts.append(f"【近期时间线】\n{recent_timeline}")
+        if world_rules:
+            context_parts.append(f"【世界观规则】\n{world_rules}")
+        if recent_summaries:
+            context_parts.append(f"【前3章摘要】\n{recent_summaries}")
+        if arc_context:
+            context_parts.append(f"【当前弧线上下文】\n{arc_context}")
+        context_parts.append(f"【待校验章节·第 {chapter_number} 章】\n{chapter_content}")
+
+        user_prompt = "\n\n".join(context_parts)
+
+        try:
+            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
+        except LLMClientError as exc:
+            logger.warning("审核+校验 LLM 调用失败: %s", exc)
+            return {
+                "review": ReviewResult(
+                    passed=True, total_score=0,
+                    summary=f"审核失败（{exc}），默认通过",
+                    chapter_number=chapter_number,
+                    checked_at=datetime.now(timezone.utc).isoformat(),
+                ),
+                "consistency": {"consistent": True, "issues": []},
+            }
+
+        data = self._parse_json(raw)
+
+        # 解析 review 部分
+        review_data = data.get("review", {})
+        review_result = self._parse_review_result_dict(review_data, chapter_number)
+
+        # 解析 consistency 部分
+        consistency_data = data.get("consistency", {"consistent": True, "issues": []})
+
+        return {
+            "review": review_result,
+            "consistency": consistency_data,
+        }
+
+    def _parse_review_result_dict(self, data: dict, chapter_number: int) -> ReviewResult:
+        """从已解析的 dict 构建 ReviewResult。"""
+        dimensions = []
+        for dim_data in data.get("dimensions", []):
+            dim = ReviewDimension(
+                name=dim_data.get("name", "unknown"),
+                score=max(0, min(100, dim_data.get("score", 0))),
+                issues=dim_data.get("issues", []),
+            )
+            dimensions.append(dim)
+
+        total_score = data.get("total_score", 0)
+        if not (0 <= total_score <= 100) and dimensions:
+            total_score = self._calculate_weighted_score(dimensions)
+
+        passed = data.get("passed", True)
+        if dimensions:
+            for dim in dimensions:
+                if dim.name in _HIGH_WEIGHT_DIMS and dim.score < 50:
+                    passed = False
+                    break
+            if total_score < 70:
+                passed = False
+
+        return ReviewResult(
+            passed=passed,
+            total_score=total_score,
+            summary=data.get("summary", ""),
+            dimensions=dimensions,
+            chapter_number=chapter_number,
+            checked_at=datetime.now(timezone.utc).isoformat(),
+        )
+
     def _parse_review_result(self, raw: str, chapter_number: int) -> ReviewResult:
         """解析 LLM 返回的审核 JSON。"""
         data = self._parse_json(raw)

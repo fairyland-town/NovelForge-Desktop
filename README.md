@@ -1,218 +1,177 @@
-<div align="center">
+# NovelForge Desktop
 
-# 🔥 NovelForge Desktop
+**AI 驱动的长篇小说生成桌面应用** — 从大纲到成书，全自动闭环。
 
-**通用分层模块化 AI 长文本/小说生成平台**
-
-基于 Tauri 2 + React + FastAPI 的本地桌面应用，通过结构化流水线引导 AI 生成百万字级长篇小说
-
-`v0.3.0`
-
-</div>
+基于 Tauri + React 前端与 Python FastAPI 后端，通过多步推理流水线实现风格分析 → 世界观生成 → 角色塑造 → 剧情构建 → 章节撰写的端到端创作流程。支持百万字级超长篇小说的一致性维护。
 
 ---
 
-## 📖 项目简介
+## 核心特性
 
-NovelForge 是一款**离线优先**的桌面端 AI 小说创作工具。它将长篇小说的创作过程拆解为**风格设定 → 世界观构建 → 角色创建 → 大纲规划 → 章节生成**五个结构化步骤，通过精心设计的分层记忆系统和 Token 预算管理，支持生成 **100+ 章节、30万字以上**的完整长篇小说。
+- **多步推理流水线** — 5 个串联环节逐步构建，每步产物是下一步的强约束
+- **人类在环（Human-in-the-Loop）** — 每步均可人工审核、编辑、确认后再进入下一步
+- **长时记忆系统** — 时间线摘要 + 滑动窗口 + 卷级/弧线级压缩，支撑 10 万字级长篇一致性
+- **风格驱动生成** — 爆款文段分析 → 风格特征提取 → 全链路注入，支持多流派自适应
+- **导演模式** — 自定义主角名、临时加戏、章内细纲编辑，从"逐字写作"变为"编辑审批"
+- **章节审核** — 五维度自动评分（弧线对齐、连续性、剧情漏洞、角色一致性、过渡自然度）
+- **伏笔管理系统** — 全生命周期伏笔追踪：种植 → 检测 → 回收推荐 → 提醒 → 完结，AI 驱动自动提取与回收点推荐
+- **语义检索引擎** — 基于 ChromaDB 向量数据库的章节语义搜索，支撑 500+ 章超长篇的精准上下文召回
+- **卷弧续写** — 初始大纲完成后可无缝创建新故事弧，AI 辅助衔接已有剧情
+- **Prompt 版本管理** — `engine/prompt_versions/` 支持 Prompt 模板的迭代追踪与版本回溯
+- **桌面原生** — Tauri 封装，轻量独立，开箱即用
 
-与在线 AI 写作工具不同，NovelForge 完全运行在本地——数据存储在本地磁盘，后端以 sidecar 形式随桌面应用自动启停，无需手动部署任何服务。
+---
 
-## ✨ 核心特性
+## 工作流
 
-- **五步向导式创作流水线** — 从风格设定到章节生成，逐步引导完成整部小说的创作
-- **分层记忆系统** — 小说级/卷级/弧级/章节级四层摘要架构，确保百万字级别的剧情连贯性
-- **Token 预算管理** — 智能分配上下文窗口（默认 100万 Token），优先级动态调度，优雅降级
-- **章节质量评审** — 生成后自动从弧线对齐、连贯性、情节漏洞、角色一致性、过渡自然度五个维度打分
-- **导演模式** — 支持自定义主角名、临时剧情注入、按进度百分比控制节奏
-- **故事弧续写引擎** — 初始大纲用完后，可无缝续写新弧线并自动追踪伏笔
-- **SSE 流式生成** — 实时打字机效果，支持单章和批量连续流式生成
-- **本地 JSON 存储** — 每章独立 JSON 文件 + 自动导出 TXT，工作空间按项目隔离
-
-## 🖥️ 系统要求
-
-| 项目 | 要求 |
-|------|------|
-| **操作系统** | Windows 10+ (主要支持)；macOS / Linux 理论兼容（需自行编译） |
-| **Node.js** | 18+ (推荐 20+) |
-| **Python** | 3.11+ |
-| **Rust** | 最新稳定版（Tauri 编译需要） |
-| **LLM API Key** | DeepSeek（默认）、OpenAI 或其他 OpenAI 兼容 API |
-
-## 🚀 快速开始
-
-### 1. 克隆项目
-
-```bash
-git clone https://github.com/your-username/NovelForge-Desktop.git
-cd NovelForge-Desktop
+```
+输入（风格 / 类型 / 关键词）
+    ↓
+① 风格分析     ← LLM 提取爆款文段的文风、节奏、行文特征
+    ↓
+② 世界观生成   ← 力量体系、地理、科技、文化等结构化设定
+    ↓
+③ 角色塑造     ← 人物卡：姓名、性格、能力、背景故事、动机
+    ↓
+④ 剧情构建     ← 卷 → 弧线 → 阶段里程碑，分层规划核心冲突
+    ↓
+⑤ 章节撰写     ← 细纲生成 → 人工编辑 → 正文扩写（3000~5000 字/章）
+    ↓
+⑥ 伏笔追踪     ← 自动检测伏笔 → 回收提醒 → 注入后续章节 prompt
 ```
 
-### 2. 安装后端依赖
+每一步支持：
+- **AI 生成** → 自动产出结构化结果
+- **人工审核** → 在 UI 中直接编辑调整
+- **确认放行** → 锁定后流入下一步
+
+---
+
+## 架构
+
+```
+NovelForge-Desktop/
+├── frontend/                # Tauri + React 桌面前端
+│   ├── src/
+│   │   ├── pages/           # 页面：Workbench / Overview / Library / Settings /
+│   │   │                    #        Foreshadowing / ArcContinuation
+│   │   ├── components/
+│   │   │   ├── steps/       # 向导步骤：StyleStep / WorldStep / CharacterStep /
+│   │   │   │                #           PlotStep / ChapterStep / TimelinePanel /
+│   │   │   │                #           ChaptersReviewPanel
+│   │   │   ├── ui/          # 通用 UI 组件（Button / Card / Dialog / Tabs / ...）
+│   │   │   ├── Sidebar.tsx  # 侧边栏导航（概览 / 创作台 / 伏笔管理 / 小说库 / 设置）
+│   │   │   ├── ForeshadowingPanel.tsx  # 伏笔面板组件（CRUD / 筛选 / AI 推荐）
+│   │   │   └── ...
+│   │   ├── services/api.ts  # 后端 API 客户端
+│   │   ├── stores/          # Zustand 状态管理
+│   │   ├── lib/             # 工具函数 / Tauri 桥接
+│   │   └── types/           # TypeScript 类型定义
+│   └── src-tauri/           # Tauri Rust 壳
+├── backend/                 # Python FastAPI 后端
+│   ├── api/
+│   │   ├── routes/          # 路由：generation / style / config / archive / inspirations
+│   │   ├── deps.py          # 依赖注入
+│   │   └── main.py          # FastAPI 应用入口
+│   ├── services/            # 业务逻辑
+│   │   ├── generation_service.py       # 生成流水线编排（集成伏笔注入 + 语义检索）
+│   │   ├── chapter_reviewer.py         # 章节五维度审核
+│   │   ├── state_extraction_service.py # 状态变更 + 伏笔单次提取
+│   │   ├── smart_context.py            # 智能上下文组装（关键词检索）
+│   │   ├── consistency_validator.py    # 一致性校验
+│   │   └── foreshadowing_service.py    # 伏笔全生命周期管理（CRUD / AI 检测 / 回收推荐）
+│   ├── data/                # 数据层：本地 JSON 存储 / 草稿管理
+│   ├── config/settings.py   # 全局配置（pydantic-settings）
+│   └── run_server.py        # 启动入口
+├── engine/                  # AI 核心引擎
+│   ├── llm_client.py        # LLM 统一调用（OpenAI 兼容格式）
+│   ├── prompt_manager.py    # Prompt 模板集中管理（2700+ 行）
+│   ├── prompt_versions/     # Prompt 版本管理与迭代追踪
+│   ├── token_budget.py      # Token 预算控制
+│   └── semantic_search.py   # 语义检索引擎（ChromaDB 向量数据库）
+├── shared/
+│   └── schemas.py           # 全栈共享 Pydantic 数据模型（含 Foreshadowing 模型）
+└── requirements.txt
+```
+
+**设计原则：**
+- 所有 LLM 调用集中在 `engine/llm_client.py`，支持 Mock / OpenAI 兼容 API 切换
+- 所有 Prompt 模板集中在 `engine/prompt_manager.py`，禁止硬编码散落，支持版本管理（`prompt_versions/`）
+- 共享数据模型定义在 `shared/schemas.py`，前后端共用同一套类型
+- 本地 JSON 文件存储，开箱即用，无需数据库
+- ChromaDB 为可选依赖，未安装时语义检索自动降级
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **Python** >= 3.11
+- **Node.js** >= 18
+- **Rust**（Tauri 构建需要）
+
+### 1. 后端
 
 ```bash
-# 推荐使用虚拟环境
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
-source .venv/bin/activate
-
+# 安装依赖
 pip install -r requirements.txt
+
+# 配置环境变量（在项目根目录创建 .env 文件）
+# 设置 LLM_API_KEY、LLM_BASE_URL 等（见下方「环境变量」章节）
+
+# 启动后端服务
+python backend/run_server.py
 ```
 
-### 3. 安装前端依赖
+默认运行在 `http://localhost:8099`。
+
+### 2. 前端
 
 ```bash
 cd frontend
+
+# 安装依赖
 npm install
+
+# 开发模式（Vite dev server + Tauri 窗口）
+npm run tauri dev
+
+# 构建桌面应用
+npm run tauri build
 ```
 
-### 4. 配置环境变量
+### 3. 环境变量
 
 在项目根目录创建 `.env` 文件：
 
 ```env
-LLM_API_KEY=sk-your-api-key-here
+LLM_API_KEY=your-api-key
 LLM_BASE_URL=https://api.deepseek.com
-LLM_MODEL=deepseek-chat
+LLM_MODEL_NAME=deepseek-v4-flash
+LLM_MOCK=true              # true=占位文本模式，false=真实 API 调用
+LLM_TIMEOUT=120            # 请求超时（秒）
+LLM_CONTEXT_WINDOW=1000000 # 模型上下文窗口大小（token）
+LLM_MAX_OUTPUT_TOKENS=32000 # 模型最大输出 token 数
+REVIEW_ENABLED=true        # 章节审核开关
 ```
-
-### 5. 启动开发环境
-
-```bash
-# 终端 1：启动后端
-cd backend
-python run_server.py
-
-# 终端 2：启动前端
-cd frontend
-npm run dev
-```
-
-浏览器访问 `http://localhost:5174` 即可使用。
-
-## 🏗️ 开发与编译
-
-### 开发模式
-
-```bash
-# 后端（默认端口 8099）
-cd backend && python run_server.py
-
-# 前端（默认端口 5174，自动代理 API 到后端）
-cd frontend && npm run dev
-```
-
-### 打包桌面应用
-
-```bash
-# 1. 先将后端编译为 sidecar 二进制
-cd backend
-pyinstaller novelforge-server.spec
-# 生成的可执行文件会放到 frontend/src-tauri/binaries/
-
-# 2. 编译 Tauri 桌面应用
-cd frontend
-npm run tauri build
-# 产出位于 frontend/src-tauri/target/release/bundle/
-```
-
-> **注意**：首次编译 Tauri 会下载并编译 Rust 依赖，耗时较长（约 5-15 分钟）。后续增量编译会快很多。
-
-### 使用 Mock 模式（无需 API Key）
-
-开发时如无 API Key，可在设置页面启用 **Mock 模式**，引擎会返回模拟文本用于测试完整流程。
-
-## 📁 项目架构
-
-```
-NovelForge-Desktop/
-├── frontend/                  # 桌面应用前端（React + Tauri）
-│   ├── src/
-│   │   ├── pages/             # 页面：Workbench, Overview, Library, Settings, ArcContinuation
-│   │   ├── components/        # 步骤组件（Style, World, Character, Plot, Chapter）+ UI 原子组件
-│   │   ├── stores/            # Zustand 全局状态（generationStore.ts）
-│   │   ├── services/          # API 客户端（api.ts）
-│   │   ├── types/             # TypeScript 类型定义（与 shared/schemas.py 对应）
-│   │   ├── lib/               # Tauri 辅助函数、主题、项目管理
-│   │   └── layout/            # 桌面布局（自定义标题栏）
-│   └── src-tauri/             # Rust Tauri Shell（sidecar 生命周期管理）
-│       ├── src/main.rs
-│       ├── tauri.conf.json
-│       └── Cargo.toml
-├── backend/                   # Python FastAPI 后端
-│   ├── api/                   # 路由层（仅路由 + 校验，无业务逻辑）
-│   │   └── routes/            # generation, config, archive, inspirations, style
-│   ├── services/              # 业务编排层
-│   ├── config/                # 配置（pydantic-settings，从 .env 读取）
-│   └── data/                  # 存储层（LocalJsonDriver）
-├── engine/                    # AI 生成核心（所有 LLM 调用仅在此模块）
-│   ├── llm_client.py          # 异步 LLM 客户端（Mock + OpenAI 兼容）
-│   ├── prompt_manager.py      # 所有 Prompt 模板集中管理（~2200 行）
-│   └── token_budget.py        # Token 预算分配与管理
-├── shared/                    # 跨栈共享数据模型
-│   └── schemas.py             # Pydantic 模型（WorldSetting, Character, PlotOutline, Chapter…）
-└── style_system/              # 风格配置子系统
-```
-
-### 架构原则
-
-| 层级 | 职责 | 禁止事项 |
-|------|------|----------|
-| `frontend/` | UI 渲染、用户交互、状态管理 | 不直接调用 LLM |
-| `backend/api/` | 路由定义、请求校验 | 不包含任何业务逻辑 |
-| `backend/services/` | 业务编排、流水线控制 | 不直接调用 LLM API |
-| `engine/` | LLM 调用、Prompt 管理、Token 控制 | 不涉及存储和 API 路由 |
-| `shared/` | 数据模型定义 | 不含业务逻辑 |
-
-## 📝 使用指南
-
-### 基本工作流
-
-1. **新建项目** — 在工作台创建一个新的小说项目，填写项目名称
-2. **风格设定** — 选择类型（玄幻/都市/科幻等），或粘贴参考文本让 AI 分析风格
-3. **世界观构建** — 点击生成，AI 会创建包含地名、力量体系、核心规则等要素的完整世界观
-4. **角色创建** — 批量生成主角和配角，支持自定义角色名
-5. **大纲规划** — AI 生成卷弧结构和章节规划
-6. **章节生成** — 逐章或批量生成，支持"先生成大纲再写正文"的两阶段模式
-7. **续写故事弧** — 初始大纲完成后，可无缝续写新弧线
-
-### 关键操作
-
-- **修改主角名**：在角色创建步骤中，可指定男/女主角的自定义名称
-- **临时剧情注入**：在章节生成时，可为单章添加临时剧情指令
-- **查看导出文件**：每章生成后自动导出 TXT，存储在项目工作空间的 `chapters/` 目录下
-- **切换 LLM 模型**：在设置页面可切换 DeepSeek / GPT-4o / Claude 等模型
-
-## 🤝 贡献指南
-
-欢迎提交 Issue 和 Pull Request！
-
-1. Fork 本仓库
-2. 创建特性分支：`git checkout -b feature/amazing-feature`
-3. 提交更改：`git commit -m 'feat: add amazing feature'`
-4. 推送分支：`git push origin feature/amazing-feature`
-5. 提交 Pull Request
-
-### 代码规范
-
-- 前端：TypeScript strict 模式，ESLint + Prettier
-- 后端：Ruff linting + mypy 类型检查
-- 单文件不超过 300 行（拆分粒度）
-- 所有 LLM 调用必须在 `engine/` 模块内
-- 所有 Prompt 模板集中在 `engine/prompt_manager.py`
-
-## 📄 许可证
-
-本项目采用 [MIT License](LICENSE) 开源协议。
 
 ---
 
-<div align="center">
+## 技术栈
 
-**Built with ❤️ by NovelForge Team**
+| 层 | 技术 |
+|---|------|
+| **桌面壳** | Tauri 2.x (Rust) |
+| **前端** | React 18 + TypeScript + Vite + Tailwind CSS + Zustand |
+| **后端** | Python 3.11 + FastAPI + Pydantic v2 |
+| **LLM** | OpenAI 兼容格式（DeepSeek V4 Flash/Pro / GPT-4o / Claude Sonnet） |
+| **向量检索** | ChromaDB（可选，本地轻量级向量数据库，用于语义搜索） |
+| **存储** | 本地 JSON 文件（零依赖，开箱即用） |
+| **数据模型** | Pydantic v2（shared/schemas.py 全栈共享） |
 
-*Tauri 2 · React 18 · FastAPI · DeepSeek*
+---
 
-</div>
+## 许可证
+
+MIT

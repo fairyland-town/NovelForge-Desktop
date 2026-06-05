@@ -5,15 +5,18 @@ import {
   Palette, Globe, Users, ScrollText, FileText,
   RotateCcw, Sun, Moon,
   Plus, ChevronDown, Trash2, Check, Pencil,
+  Eye,
 } from 'lucide-react'
 import { useGenerationStore } from '../stores/generationStore'
 import { useTheme } from '../lib/useTheme'
 import { confirmAsync } from './ui/ConfirmDialog'
+import { Input } from './ui/input'
 import { useNovels } from '../lib/useNovels'
 
 const NAV_ITEMS = [
   { to: '/overview', label: '概览', icon: LayoutDashboard },
   { to: '/workbench', label: '创作台', icon: PenTool },
+  { to: '/foreshadowing', label: '伏笔管理', icon: Eye },
   { to: '/library', label: '小说库', icon: BookOpen },
   { to: '/settings', label: '本地设置', icon: Settings },
 ]
@@ -113,12 +116,12 @@ export default function Sidebar() {
                 >
                   {editingId === p.id ? (
                     <div className="flex-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                      <input
+                      <Input
+                        inputSize="sm"
                         ref={editRef} value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter') handleRename(p.id); if (e.key === 'Escape') setEditingId(null) }}
                         onBlur={() => handleRename(p.id)}
-                        className="flex-1 min-w-0 bg-black/[0.02] dark:bg-[#1C1C1E] border border-black/[0.12] dark:border-white/[0.1] rounded px-2 py-0.5 text-xs text-[#1D1D1F] dark:text-white focus:outline-none focus:border-[#007AFF] dark:focus:border-[#64D2FF]"
                       />
                       <button onClick={() => handleRename(p.id)} className="p-0.5 text-[#34C759]"><Check className="w-3 h-3" /></button>
                     </div>

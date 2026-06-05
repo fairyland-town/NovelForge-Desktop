@@ -6,6 +6,8 @@ import ReadOnlyBanner from '../ReadOnlyBanner'
 import Loading from '../common/Loading'
 import type { PlotOutline, StoryArc, Volume } from '../../types'
 import NovelTitleBanner from '../NovelTitleBanner'
+import { Input } from '../ui/input'
+import { Textarea } from '../ui/textarea'
 
 
 interface Props {
@@ -351,7 +353,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
        🎲 一键智能推演大纲
       </label>
       <p className="text-xs text-indigo-600 dark:text-[#64D2FF]/80 leading-relaxed">
-       ✨ AI 将深度融合世界观与角色，推演全书弧线级剧情架构、节奏曲线及黄金前三章精华细纲。
+       ✨ AI 将深度融合世界观与角色，按目标章数推演全书弧线级剧情架构（卷 → 弧二层结构）。
       </p>
      </div>
      <button
@@ -376,9 +378,10 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
       <label className="text-sm font-medium text-indigo-700 dark:text-[#64D2FF] shrink-0">
        预期总章数
       </label>
-      <input
+      <Input
+       inputSize="sm"
        type="number"
-       className="w-28 border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded px-2 py-1 text-sm bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+       className="w-28"
        placeholder="留空不限"
        min={1}
        value={targetTotalChapters ?? ''}
@@ -392,8 +395,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
        设值后 AI 自动规划弧线，留空则自由发挥
       </span>
      </div>
-     <textarea
-      className="w-full border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg p-3 focus:ring-2 focus:ring-indigo-400 focus:outline-none text-sm bg-white dark:bg-[#2C2C2E] min-h-[60px]"
+     <Textarea
       rows={2}
       placeholder="可选：补充特殊剧情要求（如「前三章加入退婚情节」「主角是反派私生子」等）"
       value={plot_hint}
@@ -405,8 +407,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
 
     {/* AI 推演结果 — 可编辑 */}
     {plot_idea && (
-     <textarea
-      className="w-full border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg p-3 mt-3 focus:ring-2 focus:ring-indigo-400 focus:outline-none text-sm bg-white dark:bg-[#2C2C2E] min-h-[120px]"
+     <Textarea
       rows={5}
       placeholder="推演结果..."
       value={plot_idea}
@@ -568,9 +569,10 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
         <label className="text-xs font-medium text-indigo-700 dark:text-[#64D2FF] shrink-0">
          预期总章数
         </label>
-        <input
+        <Input
+         inputSize="sm"
          type="number"
-         className="w-28 border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded px-2 py-1.5 text-sm bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+         className="w-28"
          placeholder="默认300"
          min={1}
          value={targetTotalChapters ?? ''}
@@ -756,8 +758,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
     <p className="text-xs text-gray-500 dark:text-[#98989D] mb-2">
      AI 将基于世界观、风格、角色和剧情大纲，生成一段 150~300 字的封底文案风格的本书简介。
     </p>
-    <textarea
-     className="w-full border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg p-3 focus:ring-2 focus:ring-indigo-400 focus:outline-none text-sm bg-white dark:bg-[#2C2C2E] min-h-[80px]"
+    <Textarea
      rows={3}
      placeholder="点击「AI 生成简介」按钮，AI 将自动生成本书封底文案风格的简介…"
      value={book_description}
@@ -822,8 +823,8 @@ function EditableField({
  return (
   <div>
    <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-0.5">{label}</label>
-   <input
-    className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+   <Input
+    inputSize="sm"
     value={value}
     onChange={(e) => onChange(e.target.value)}
     readOnly={readOnly}
@@ -846,8 +847,7 @@ function EditableArea({
  return (
   <div>
    <label className="block text-xs font-medium text-gray-500 dark:text-[#98989D] mb-0.5">{label}</label>
-   <textarea
-    className="w-full border border-gray-300 dark:border-white/[0.1] rounded px-2 py-1 text-sm bg-black/[0.02] dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white placeholder:text-[#86868B] dark:placeholder:text-[#98989D] focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+   <Textarea
     rows={2}
     value={value}
     onChange={(e) => onChange(e.target.value)}

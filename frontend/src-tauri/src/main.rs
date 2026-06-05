@@ -82,20 +82,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(BackendProcess(Mutex::new(None)))
         .setup(|app| {
-            // 如果后端已在运行（端口被占用），尝试清理残留进程
-            if is_backend_running() {
-                println!("Port 8099 occupied, attempting to kill stale backend...");
-                kill_process_on_port(8099);
-                // 等待端口释放
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                // 如果还没释放，说明是用户自己启动的服务，跳过
-                if is_backend_running() {
-                    println!("Port 8099 still occupied after cleanup, skipping sidecar");
-                    return Ok(());
-                }
-            }
-
-            // 获取 sidecar 二进制文件路径
+            // 先检查 sidecar 是否存在，决定后续行为
             let resource_dir = app.path().resource_dir().unwrap();
             let sidecar_name = if cfg!(target_os = "windows") {
                 "novelforge-server-x86_64-pc-windows-msvc.exe"
@@ -120,27 +107,42 @@ fn main() {
                 }
             }
 
-            if let Some(path) = sidecar_path {
-                println!("Starting backend sidecar from: {:?}", path);
-                let mut cmd = Command::new(&path);
-                // Windows: 隐藏后端控制台窗口
-                #[cfg(target_os = "windows")]
-                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                let child = cmd
-                    .spawn()
-                    .expect("Failed to start backend sidecar");
-
-                // 存储子进程句柄
-                let state = app.state::<BackendProcess>();
-                *state.0.lock().unwrap() = Some(child);
-                println!("Backend sidecar started successfully");
-            } else {
-                println!("Warning: Backend sidecar not found in any of these locations:");
-                for path in &possible_paths {
-                    println!("  - {:?}", path);
+            if sidecar_path.is_none() {
+                // sidecar 不存在：如果后端已在运行则直接使用，否则跳过
+                if is_backend_running() {
+                    println!("Backend sidecar not found, but backend is already running on port 8099 — using it.");
+                } else {
+                    println!("Warning: Backend sidecar not found and no backend running on port 8099.");
+                    println!("  Please start the backend manually: cd backend && python run_server.py");
                 }
-                println!("AI generation features will not be available.");
+                return Ok(());
             }
+
+            // sidecar 存在：如果端口被占用，清理残留进程后启动 sidecar
+            if is_backend_running() {
+                println!("Port 8099 occupied, attempting to kill stale backend...");
+                kill_process_on_port(8099);
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if is_backend_running() {
+                    println!("Port 8099 still occupied after cleanup, skipping sidecar");
+                    return Ok(());
+                }
+            }
+
+            let path = sidecar_path.unwrap();
+            println!("Starting backend sidecar from: {:?}", path);
+            let mut cmd = Command::new(&path);
+            // Windows: 隐藏后端控制台窗口
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            let child = cmd
+                .spawn()
+                .expect("Failed to start backend sidecar");
+
+            // 存储子进程句柄
+            let state = app.state::<BackendProcess>();
+            *state.0.lock().unwrap() = Some(child);
+            println!("Backend sidecar started successfully");
 
             Ok(())
         })

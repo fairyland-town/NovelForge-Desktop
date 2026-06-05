@@ -103,11 +103,13 @@ def load_registry_context(
         logger.debug("加载角色注册表失败: %s", exc)
 
     try:
-        from data.foreshadowing_registry import get_foreshadowing_registry
-        fs_registry = get_foreshadowing_registry(workspace, novel_title)
-        foreshadow_ctx = fs_registry.build_context_for_chapter()
+        from services.foreshadowing_service import get_foreshadowing_service
+        fs_service = get_foreshadowing_service(workspace, novel_title)
+        foreshadow_ctx = fs_service.build_context_for_chapter(
+            current_chapter=chapter_number,
+        )
     except Exception as exc:
-        logger.debug("加载伏笔注册表失败: %s", exc)
+        logger.debug("加载伏笔上下文失败: %s", exc)
 
     try:
         if chapter_outline_text and timeline:

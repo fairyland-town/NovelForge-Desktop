@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useGenerationStore } from '../../stores/generationStore'
+import { Textarea } from '../ui/textarea'
 import type { TimelineEntry } from '../../types'
 
 interface TimelinePanelProps {
@@ -298,8 +299,8 @@ function TimelineCard({ entry, index, locked }: { entry: TimelineEntry; index: n
   }
 
   // 预览文本（只露一部分）
-  const summaryPreview = summary.length > 25 ? summary.slice(0, 25) + '…' : summary
-  const statePreview = stateChanges && stateChanges.length > 18 ? stateChanges.slice(0, 18) + '…' : stateChanges
+  const summaryPreview = summary.length > 60 ? summary.slice(0, 60) + '…' : summary
+  const statePreview = stateChanges && stateChanges.length > 40 ? stateChanges.slice(0, 40) + '…' : stateChanges
 
   return (
     <div className="snap-start shrink-0 w-full md:w-auto">
@@ -358,8 +359,8 @@ function TimelineCard({ entry, index, locked }: { entry: TimelineEntry; index: n
             <div className="mb-2">
               <span className="text-[10px] font-medium text-gray-500 dark:text-[#98989D] block mb-0.5">📝 剧情摘要</span>
               {editing ? (
-                <textarea
-                  className="w-full text-xs border border-indigo-200 dark:border-[#0A84FF]/[0.2] rounded-lg p-1.5 bg-white dark:bg-[#2C2C2E]/80 focus:ring-2 focus:ring-indigo-300 focus:outline-none resize-none"
+                <Textarea
+                  className="text-xs resize-none"
                   rows={3}
                   value={summary}
                   onChange={(e) => setSummary(e.target.value)}
@@ -378,8 +379,8 @@ function TimelineCard({ entry, index, locked }: { entry: TimelineEntry; index: n
               <div className="mb-2">
                 <span className="text-[10px] font-medium text-amber-500 block mb-0.5">⚡ 状态变更</span>
                 {editing ? (
-                  <textarea
-                    className="w-full text-xs border border-amber-200 dark:border-[#FF9500]/[0.2] rounded-lg p-1.5 bg-white dark:bg-[#2C2C2E]/80 focus:ring-2 focus:ring-amber-300 focus:outline-none resize-none"
+                  <Textarea
+                    className="text-xs resize-none"
                     rows={2}
                     value={stateChanges}
                     onChange={(e) => setStateChanges(e.target.value)}

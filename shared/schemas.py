@@ -6,7 +6,7 @@ from __future__ import annotations
 """
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -179,15 +179,23 @@ class ChapterOutlineItem(BaseModel):
         ..., min_length=1, max_length=200, description="小节标题（如：主角前往黑市）"
     )
     description: str = Field(default="", max_length=500, description="小节详细描述/预期展开")
+    tension_level: int = Field(
+        default=3, ge=1, le=5,
+        description="小节张力等级：1=日常/氛围，2=铺垫/闲聊，3=推进/转折，4=冲突/对峙，5=高潮/生死",
+    )
 
 
 class ChapterOutline(BaseModel):
-    """章内细纲 — 由 AI 生成的 3~4 个细分情节小节，用户可干预编辑后用于扩写。"""
+    """章内细纲 — 由 AI 生成的细分情节小节，用户可干预编辑后用于扩写。"""
 
     chapter_number: int = Field(..., ge=1, description="章节序号")
     title: str = Field(..., min_length=1, max_length=200, description="章节标题")
     items: list[ChapterOutlineItem] = Field(
-        ..., min_length=2, max_length=8, description="情节小节列表（通常 3~4 个）"
+        ..., min_length=1, max_length=8, description="情节小节列表（1~4 个，按张力等级动态调整）"
+    )
+    chapter_tension: int = Field(
+        default=3, ge=1, le=5,
+        description="本章整体张力等级：1=日常/氛围，2=铺垫/闲聊，3=推进/转折，4=冲突/对峙，5=高潮/生死",
     )
 
 
@@ -256,6 +264,7 @@ class Chapter(BaseModel):
     word_count: int = Field(default=0, ge=0, description="字数统计")
     summary: Optional[str] = Field(default=None, description="章节摘要")
     state_changes: Optional[str] = Field(default=None, description="关键状态变更（批量生成用）")
+    review: Optional[ReviewResult] = Field(default=None, description="章节审核结果")
     status: str = Field(
         default="drafting", description="状态：drafting / outline_ready / completed"
     )
@@ -337,10 +346,31 @@ class TimelineEntry(BaseModel):
     """时间线条目 — 记录每章的关键剧情摘要与状态变更，支撑长篇连载的长时记忆。"""
 
     chapter_number: int = Field(..., ge=1, description="章节序号")
-    summary: str = Field(default="", description="本章剧情摘要（50-150字）")
+    summary: str = Field(default="", description="本章剧情摘要（300-800字，涵盖所有出场角色、关键转折、结局状态）")
     state_changes: str = Field(
         default="",
         description="关键状态变更（如「陈凡获得燃血剑；黑山老祖陨落；苏瑶突破金丹期」）",
+    )
+    # ── 章节衔接增强字段（可选，提升章节连贯性） ──
+    scene_location: str = Field(
+        default="",
+        description="本章结尾场景地点（如「天玄宗·后山密林」「王都·皇宫御书房」）",
+    )
+    emotional_state: str = Field(
+        default="",
+        description="本章结尾情绪基调（如「紧张压抑」「悲壮决绝」「轻松愉快」「悬念迭起」）",
+    )
+    cliffhanger: str = Field(
+        default="",
+        description="本章结尾悬念/钩子（如「神秘老者突然出现，手持与主角相同的玉佩」「大战一触即发」）",
+    )
+    pending_actions: str = Field(
+        default="",
+        description="本章结束时未完成的动作/待解决事项（如「主角正要打开密室门」「两人对峙尚未分出胜负」）",
+    )
+    tension_level: int = Field(
+        default=3, ge=1, le=5,
+        description="本章整体张力等级：1=日常/氛围，2=铺垫/闲聊，3=推进/转折，4=冲突/对峙，5=高潮/生死",
     )
     version: int = Field(default=1, ge=1, description="版本号")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -350,27 +380,27 @@ class VolumeSummary(BaseModel):
     """卷级摘要 — 每 10-20 章合并一次，用于长篇小说的中期记忆。
 
     百万字长篇场景下，单章摘要累积到 100+ 条后无法全部注入 prompt。
-    卷级摘要将 10-20 章的详细摘要压缩为 200-400 字的中期记忆。
+    卷级摘要将 10-20 章的详细摘要压缩为 400-800 字的中期记忆。
     """
 
     volume_number: int = Field(..., ge=1, description="卷序号")
     start_chapter: int = Field(..., ge=1, description="起始章节号")
     end_chapter: int = Field(..., ge=1, description="结束章节号")
     title: str = Field(default="", description="卷标题")
-    summary: str = Field(default="", description="卷级剧情摘要（200-400字）")
+    summary: str = Field(default="", description="卷级剧情摘要（400-800字，包含角色名和关键细节）")
     key_events: list[str] = Field(default_factory=list, description="关键事件列表")
     version: int = Field(default=1, ge=1, description="版本号")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class NovelSummary(BaseModel):
-    """全书级摘要 — 核心主线 100-200 字。
+    """全书级摘要 — 核心主线 200-400 字。
 
     随时可供 prompt 注入，帮助 LLM 理解全书主旨和走向。
     """
 
     title: str = Field(default="", description="书名")
-    summary: str = Field(default="", description="全书核心主线摘要（100-200字）")
+    summary: str = Field(default="", description="全书核心主线摘要（200-400字，包含主角名和关键转折）")
     genre: str = Field(default="", description="类型")
     total_chapters: int = Field(default=0, description="当前总章数")
     version: int = Field(default=1, ge=1, description="版本号")
@@ -399,6 +429,47 @@ class ReviewResult(BaseModel):
     dimensions: list[ReviewDimension] = Field(default_factory=list, description="五个维度的评分详情")
     chapter_number: int = Field(default=0, description="审核的章节号")
     checked_at: str = Field(default="", description="审核时间 ISO8601")
+
+
+# ------------------------------------------------------------------
+# 伏笔追踪系统
+# ------------------------------------------------------------------
+
+
+class Foreshadowing(BaseModel):
+    """伏笔条目 — 记录埋设的伏笔及其预期回收点。"""
+
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    content: str = Field(..., min_length=1, max_length=500, description="伏笔内容描述")
+    planted_chapter: int = Field(..., ge=1, description="埋设章节号")
+    planted_text: str = Field(default="", max_length=1000, description="原文片段（上下文）")
+    status: Literal["open", "partially_resolved", "resolved", "abandoned"] = Field(
+        default="open", description="状态：open=已埋下未提及，partially_resolved=部分推进/抛出线索，resolved=已回收，abandoned=已放弃"
+    )
+    scale: Literal["small", "medium", "large"] = Field(
+        default="medium", description="伏笔规模：small=小伏笔（本卷内回收），medium=中伏笔（跨1-2卷），large=大伏笔（贯穿全书）"
+    )
+    # ── 回收目标（AI 推荐 + 用户可修改） ──
+    target_volume: Optional[int] = Field(default=None, ge=1, description="目标回收卷序号")
+    target_arc: Optional[str] = Field(default=None, description="目标回收弧线标题")
+    target_milestone: Optional[int] = Field(default=None, ge=1, description="目标回收里程碑序号")
+    target_chapter_hint: Optional[int] = Field(default=None, ge=1, description="具体章节建议（可选）")
+    recommend_reason: str = Field(default="", max_length=500, description="AI 推荐理由")
+    # ── 关联信息 ──
+    related_characters: list[str] = Field(default_factory=list, description="关联角色名列表（AI自动提取+用户可修改）")
+    # ── 实际回收信息 ──
+    resolved_chapter: Optional[int] = Field(default=None, ge=1, description="实际回收章节号")
+    # ── 元信息 ──
+    priority: Literal["high", "medium", "low"] = Field(
+        default="medium", description="优先级：high=核心伏笔，medium=普通伏笔，low=细节伏笔"
+    )
+    source: Literal["ai_detected", "manual"] = Field(
+        default="ai_detected", description="来源：ai_detected=AI自动检测，manual=用户手动添加"
+    )
+    notes: str = Field(default="", max_length=1000, description="用户备注")
+    version: int = Field(default=1, ge=1, description="版本号")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class StyleProfile(BaseModel):

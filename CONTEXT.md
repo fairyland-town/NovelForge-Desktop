@@ -86,3 +86,29 @@
 - **后端层（Backend）** — Python FastAPI 服务，负责业务逻辑和数据管理。
 - **引擎层（Engine）** — AI 核心引擎，负责 LLM 调用、Prompt 管理、语义搜索。
 - **共享层（Shared）** — Pydantic 数据模型，前后端共用。
+
+## 注册表系统（Registry System）
+
+- **注册表（Registry）** — 事实层数据存储，只记录可观察的事实（谁在哪里、做了什么、关系值多少），不存储推理结果或叙事摘要。每个 Registry 独立管理一类领域数据。
+- **状态管理器（StateManager）** — 所有 Registry 的统一入口，负责创建和组装 Registry 实例。采用懒加载模式，每个 Registry 单例。请求级生命周期，通过 workspace + novel_title 隔离。
+- **角色注册表（CharacterRegistry）** — 追踪角色状态变化（等级、状态、位置、物品、关系）。
+- **故事注册表（StoryRegistry）** — 运行时故事状态层，追踪活跃冲突、已解决冲突、戏剧问题、未来目标。与 StoryArc（规划层）互补，不替代。
+- **关系注册表（RelationshipRegistry）** — 独立关系图系统，支持 friend/enemy/love/master/disciple/family 等可扩展关系类型，带数值追踪。与 CharacterState.relationships 共存。
+- **势力注册表（FactionRegistry）** — 势力/宗门状态管理（成员、联盟、敌对、影响力、资源）。
+- **地点注册表（LocationRegistry）** — 统一地点管理（城市、宗门、秘境、遗迹）。
+- **世界注册表（WorldRegistry）** — 世界观动态状态追踪（全局标记、世界事件、世界变量）。
+
+## 事件系统（Event System）
+
+- **事件总线（EventBus）** — 进程内同步事件分发机制。只负责发布和订阅，不做依赖注入。全局单例，在 FastAPI lifespan 中创建。
+- **事件（Event）** — 系统中发生的事情的事实通知。使用 Pydantic 模型定义，统一继承 BaseEvent。
+- **处理器（Handler）** — 监听特定事件类型并执行响应的函数。每个 Handler 自行从事件数据创建 StateManager，互相独立，失败不影响其他 Handler。
+- **章节保存事件（ChapterSaved）** — 章节成功保存后由 StorageDriver 发布。
+- **元数据提取事件（MetadataExtracted）** — StateExtractionHandler 从章节内容提取结构化状态后发布，携带 ChapterStateExtraction 数据，驱动所有下游 Registry 更新。
+
+## 三层分离原则
+
+- **事实层（Facts）** — Registry 存储的内容：可观察、可验证的数据（角色在第 128 章出现在黑石城）。
+- **叙事层（Narrative）** — Summary 存储的内容：对事实的压缩叙述（本卷讲述了苏尘的成长历程）。
+- **推理层（Inference）** — Prompt 生成的内容：基于事实和叙事的实时推断（苏尘当前最可能的目标是什么）。
+- 三层不得混合存储。Registry 不存推理结果，Summary 不存原始事实，Prompt 不硬编码状态。

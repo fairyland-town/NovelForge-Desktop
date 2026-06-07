@@ -24,18 +24,39 @@ class ForeshadowingRepository:
     - Context building (use ForeshadowingContextBuilder)
     """
 
-    def __init__(self, filepath: Path):
+    def __init__(
+        self,
+        filepath: Path,
+        storage: object | None = None,
+        workspace: str = "",
+        novel_title: str = "",
+    ):
         """Initialize repository from a JSON file.
 
         Args:
             filepath: Path to foreshadowing.json file
+            storage: Optional StorageDriver instance. When set, uses StorageDriver for persistence.
+            workspace: Workspace identifier (for StorageDriver).
+            novel_title: Novel title (for StorageDriver).
         """
         self._path = filepath
+        self._storage = storage
+        self._workspace = workspace
+        self._novel_title = novel_title
         self._items: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
         """Load items from disk. Handles missing or corrupted files gracefully."""
+        if self._storage is not None:
+            data = self._storage.load("foreshadowing", self._workspace, self._novel_title)
+            if data is None:
+                self._items = {}
+                return
+            items = data.get("items", [])
+            self._items = {item["id"]: item for item in items if "id" in item}
+            return
+
         if not self._path.exists():
             self._items = {}
             return
@@ -53,6 +74,11 @@ class ForeshadowingRepository:
             "version": 3,
             "items": list(self._items.values())
         }
+
+        if self._storage is not None:
+            self._storage.save("foreshadowing", data, self._workspace, self._novel_title)
+            return
+
         tmp_path = self._path.with_suffix(".json.tmp")
         tmp_path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2, default=str),

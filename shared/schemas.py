@@ -183,6 +183,12 @@ class ChapterOutlineItem(BaseModel):
         default=3, ge=1, le=5,
         description="小节张力等级：1=日常/氛围，2=铺垫/闲聊，3=推进/转折，4=冲突/对峙，5=高潮/生死",
     )
+    event_type: str = Field(
+        default="SIDE_EVENT",
+        description="事件类型：MAIN_EVENT（推进剧情）/ SIDE_EVENT（辅助内容）/ DETAIL（细节描写）",
+    )
+    goal: str = Field(default="", max_length=300, description="本节最终达成什么目标")
+    conflict: str = Field(default="", max_length=300, description="本节核心阻碍/冲突")
 
 
 class ChapterOutline(BaseModel):
@@ -489,4 +495,78 @@ class StyleProfile(BaseModel):
     )
     version: int = Field(default=1, ge=1)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+# ── 统一提取 Schema ──────────────────────────────────────────
+
+class ForeshadowingExtraction(BaseModel):
+    """伏笔提取结果 — 统一 schema。
+
+    所有提取 Prompt 必须使用此字段定义，禁止使用 'content' 代替 'description'。
+    """
+
+    description: str = Field(default="", description="伏笔描述")
+    status: str = Field(default="planted", description="状态：planted/partially_resolved/resolved")
+    scale: str = Field(default="small", description="规模：small/medium/large")
+    priority: str = Field(default="medium", description="优先级：high/medium/low")
+    related_characters: list[str] = Field(default_factory=list, description="相关角色")
+    planted_text: str = Field(default="", description="原文引用")
+    target_volume: Optional[int] = Field(default=None, description="目标卷序号")
+    target_arc: Optional[str] = Field(default=None, description="目标弧线标题")
+    target_milestone: Optional[int] = Field(default=None, description="目标里程碑序号")
+    target_chapter_hint: Optional[int] = Field(default=None, description="建议章节号")
+    recommend_reason: Optional[str] = Field(default=None, description="推荐理由（50字以内）")
+
+
+class CharacterExtraction(BaseModel):
+    """角色状态提取结果 — 统一 schema。"""
+
+    name: str = Field(default="", description="角色名")
+    current_level: str = Field(default="", description="当前实力等级")
+    status: str = Field(default="alive", description="状态：alive/injured/missing/dead")
+    location: str = Field(default="", description="当前位置")
+    key_items: list[str] = Field(default_factory=list, description="关键物品")
+    relationships: dict[str, str] = Field(default_factory=dict, description="关系描述")
+    significant_events: list[str] = Field(default_factory=list, description="重大事件")
+
+
+class ConflictExtraction(BaseModel):
+    """冲突提取结果 — 结构化数据。"""
+
+    description: str = Field(default="", description="冲突描述（必须包含相关角色名）")
+    related_characters: list[str] = Field(default_factory=list, description="涉及的角色名列表")
+    related_locations: list[str] = Field(default_factory=list, description="涉及的地点列表")
+
+
+class StoryChangesExtraction(BaseModel):
+    """故事结构变化提取结果 — 统一 schema。"""
+
+    new_conflicts: list[ConflictExtraction] = Field(default_factory=list, description="新出现的冲突")
+    resolved_conflicts: list[dict] = Field(default_factory=list, description="已解决的冲突")
+    new_dramatic_questions: list[dict] = Field(default_factory=list, description="新戏剧问题")
+    new_future_targets: list[dict] = Field(default_factory=list, description="新未来目标")
+
+
+class ChapterExtractionResult(BaseModel):
+    """章节元数据提取结果 — 统一 schema。
+
+    所有提取 Prompt（extract_chapter_metadata、StateExtractionService 等）
+    必须输出此格式。字段名和长度要求统一，禁止各系统自行定义。
+
+    摘要长度：200-400字（统一）
+    伏笔字段：11个（统一）
+    字段名：description（统一，禁止使用 content）
+    """
+
+    summary: str = Field(default="", description="200-400字剧情摘要")
+    state_changes: str = Field(default="", description="本章不可逆变化，用；分隔")
+    scene_location: str = Field(default="", description="结尾场景具体地点")
+    emotional_state: str = Field(default="", description="结尾情绪基调")
+    cliffhanger: str = Field(default="", description="结尾悬念/钩子")
+    pending_actions: str = Field(default="", description="未完成动作/待解决事项")
+    tension_level: int = Field(default=3, ge=1, le=5, description="张力等级1-5")
+    structured_prev_summary: str = Field(default="", description="结构化衔接摘要")
+    foreshadowing_updates: list[ForeshadowingExtraction] = Field(default_factory=list)
+    character_changes: list[CharacterExtraction] = Field(default_factory=list)
+    story_changes: Optional[StoryChangesExtraction] = Field(default=None)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

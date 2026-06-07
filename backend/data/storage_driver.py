@@ -8,6 +8,7 @@
 """
 
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any
 
 
@@ -132,3 +133,80 @@ class StorageDriver(ABC):
             章节元数据 dict 列表，按 chapter_number 排序。
         """
         ...
+
+    # ── 通用键值接口（Registry 系统使用） ──────────────────
+
+    @abstractmethod
+    def save(self, key: str, data: Any, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> None:
+        """通用键值写入。
+
+        将数据持久化到 {novel_dir}/{subdir}/{key}.json。
+        供所有新 Registry 使用，避免每个 Registry 自己管理文件路径。
+
+        Args:
+            key: 数据键名（不含扩展名）。
+            data: 要存储的数据（dict / list 等可 JSON 序列化的对象）。
+            workspace: 工作区标识。
+            novel_title: 小说标题。
+            subdir: 子目录名，默认 "registries"。
+        """
+        ...
+
+    @abstractmethod
+    def load(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> Any | None:
+        """通用键值读取。
+
+        Args:
+            key: 数据键名（不含扩展名）。
+            workspace: 工作区标识。
+            novel_title: 小说标题。
+            subdir: 子目录名，默认 "registries"。
+
+        Returns:
+            存储的数据，若不存在则返回 None。
+        """
+        ...
+
+    @abstractmethod
+    def delete(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> bool:
+        """通用键值删除。
+
+        Args:
+            key: 数据键名（不含扩展名）。
+            workspace: 工作区标识。
+            novel_title: 小说标题。
+            subdir: 子目录名，默认 "registries"。
+
+        Returns:
+            True 表示成功删除，False 表示文件不存在。
+        """
+        ...
+
+    @abstractmethod
+    def exists(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> bool:
+        """检查键值是否存在。
+
+        Args:
+            key: 数据键名（不含扩展名）。
+            workspace: 工作区标识。
+            novel_title: 小说标题。
+            subdir: 子目录名，默认 "registries"。
+
+        Returns:
+            True 表示存在，False 表示不存在。
+        """
+        ...
+
+    def resolve_path(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> Path:
+        """解析键值对应的文件路径（供调试和迁移使用）。
+
+        Args:
+            key: 数据键名。
+            workspace: 工作区标识。
+            novel_title: 小说标题。
+            subdir: 子目录名。
+
+        Returns:
+            完整的文件路径。
+        """
+        raise NotImplementedError("子类必须实现 resolve_path")

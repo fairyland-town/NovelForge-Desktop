@@ -1461,3 +1461,28 @@ export function reviewChapterWithForeshadowing(
     world_rules: worldRules,
   })
 }
+
+/* ── Registry 冷启动预填充 ────────────────────── */
+
+/**
+ * 预填充 Registry（冷启动）。
+ *
+ * 在角色生成和大纲生成完成后调用，自动从角色设定和大纲中
+ * 推断基础关系和故事结构，写入 RelationshipRegistry 和 StoryRegistry。
+ *
+ * 重复调用安全：不会产生重复数据。
+ */
+export async function preseedRegistries(
+  characters: Character[],
+  plot: PlotOutline | null,
+): Promise<{
+  relationships_created: number
+  conflicts_created: number
+  targets_created: number
+  questions_created: number
+}> {
+  return post(`${API_BASE}/api/registry/preseed`, {
+    characters,
+    plot,
+  })
+}

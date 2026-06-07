@@ -67,13 +67,18 @@ class LLMClient:
         prompt: str,
         system_prompt: str = "",
         **kwargs: Any,
-    ) -> str:
+    ) -> tuple[str, dict[str, int]]:
         """统一生成入口（非流式）。
 
         支持通过 kwargs 传入 response_format 等参数透传到 API。
+
+        Returns:
+            (content, usage) 元组。usage 包含 prompt_tokens、completion_tokens、total_tokens。
+            Mock 模式下 usage 全为 0。
         """
         if self.mock:
-            return await self._call_mock(prompt, system_prompt, **kwargs)
+            content = await self._call_mock(prompt, system_prompt, **kwargs)
+            return content, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
         try:
             return await self._call_openai(prompt, system_prompt, **kwargs)
@@ -293,8 +298,12 @@ class LLMClient:
         prompt: str,
         system_prompt: str = "",
         **kwargs: Any,
-    ) -> str:
-        """调用 OpenAI 兼容格式的 API（非流式）。"""
+    ) -> tuple[str, dict[str, int]]:
+        """调用 OpenAI 兼容格式的 API（非流式）。
+
+        Returns:
+            (content, usage) 元组，usage 包含 prompt_tokens、completion_tokens、total_tokens。
+        """
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(
@@ -325,7 +334,9 @@ class LLMClient:
             create_kwargs["response_format"] = rf
 
         resp = await client.chat.completions.create(**create_kwargs)
-        return resp.choices[0].message.content or ""
+        content = resp.choices[0].message.content or ""
+        usage = self._extract_usage(resp)
+        return content, usage
 
     # ------------------------------------------------------------------
     # OpenAI 兼容格式 — 流式
@@ -372,3 +383,23 @@ class LLMClient:
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
                 yield delta
+
+    # ------------------------------------------------------------------
+    # Token 用量提取
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _extract_usage(resp: object) -> dict[str, int]:
+        """从 OpenAI 响应中提取 token 用量。
+
+        Returns:
+            {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int}
+        """
+        usage = getattr(resp, "usage", None)
+        if usage:
+            return {
+                "prompt_tokens": getattr(usage, "prompt_tokens", 0),
+                "completion_tokens": getattr(usage, "completion_tokens", 0),
+                "total_tokens": getattr(usage, "total_tokens", 0),
+            }
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}

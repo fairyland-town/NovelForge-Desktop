@@ -86,7 +86,7 @@ class ChapterReviewer:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -166,7 +166,7 @@ class ChapterReviewer:
         user_prompt = "\n\n".join(context_parts)
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
         except LLMClientError as exc:
             logger.warning("审核+校验 LLM 调用失败: %s", exc)
             return {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import AsyncGenerator
 
 from engine.llm_client import LLMClient, LLMClientError
@@ -32,6 +33,32 @@ from shared.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# ── 统一截断策略 ──────────────────────────────────────────
+
+_TRUNCATE_THRESHOLD = 20000  # 超过此字符数触发截断
+_CHUNK_SIZE = 7000           # 每段截取的字符数
+
+
+def _truncate_chapter(content: str) -> str:
+    """统一截断策略：超长章节取开头+中段+结尾。
+
+    所有提取 Prompt 必须使用此函数，禁止各系统自行定义截断逻辑。
+
+    Args:
+        content: 章节正文。
+
+    Returns:
+        截断后的文本，或原文（如果未超长）。
+    """
+    if len(content) <= _TRUNCATE_THRESHOLD:
+        return content
+
+    start = content[:_CHUNK_SIZE]
+    mid_start = (len(content) - _CHUNK_SIZE) // 2
+    middle = content[mid_start : mid_start + _CHUNK_SIZE]
+    end = content[-_CHUNK_SIZE:]
+    return f"{start}\n\n... [中间部分] ...\n\n{middle}\n\n... [后续部分] ...\n\n{end}"
 
 
 def _extract_json(raw: str) -> str:
@@ -193,19 +220,11 @@ class GenerationService:
 
     async def analyze_style(self, genre: str, raw_text: str) -> StyleProfile:
         """调用 LLM 分析爆款文段，返回 StyleProfile（含组合 style_prompt）。"""
-        system_prompt = (
-            "你是一位资深文学编辑与风格分析师。"
-            "你会从给定的小说文段中精准分析作者的文风、节奏和行文特点。"
-        )
-        user_prompt = (
-            f"请分析以下爆款小说文段的风格特征。\n\n"
-            f"【文段】\n{raw_text[:2000]}\n\n"
-            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
-            f'{{"writing_style":"文风特点描述（如：短句密集、大量心理描写、口语化）","pacing":"节奏特点描述（如：快节奏冲突推进、慢热细腻铺垫）","characteristics":"行文特点描述（如：大量环境描写烘托气氛、对话推进剧情）"}}'
-        )
+        system_prompt = self._pm.build_style_analysis_system_prompt()
+        user_prompt = self._pm.build_style_analysis_user_prompt(raw_text)
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -245,7 +264,7 @@ class GenerationService:
         user_prompt = self._pm.build_world_user_prompt(user_input)
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -291,7 +310,7 @@ class GenerationService:
         user_prompt = self._pm.build_character_user_prompt(world_context, character_hint)
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -333,7 +352,7 @@ class GenerationService:
         user_prompt = self._pm.build_batch_characters_user_prompt(world_context)
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -383,7 +402,7 @@ class GenerationService:
         user_prompt = self._pm.build_extra_character_user_prompt(world_context, character_hint)
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -433,7 +452,7 @@ class GenerationService:
 
         # ── 第一步：LLM 生成卷结构 ──
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -652,7 +671,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=prompt,
                 system_prompt="你是一位资深小说编辑，擅长分析剧情结构。请以 JSON 格式回复。",
             )
@@ -762,7 +781,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
         except LLMClientError as exc:
             raise GenerationServiceError(f"卷弧线生成失败: {exc}") from exc
 
@@ -867,7 +886,9 @@ class GenerationService:
             - structured_prev_summary (衔接摘要)
             - foreshadowing_updates (伏笔更新列表)
             - character_changes (角色状态变化列表)
+            - _metrics: {"elapsed": float, "prompt_tokens": int, "completion_tokens": int}
         """
+        start_time = time.perf_counter()
         world_ctx = self.get_world_context(world_setting)
         char_ctx = self.get_characters_context(characters)
 
@@ -887,64 +908,9 @@ class GenerationService:
         arc_info = self._get_arc_info(plot) if plot else ""
         has_plot_context = bool(volume_info and arc_info)
 
-        # 伏笔输出格式（有 plot 时增加回收目标字段）
-        if has_plot_context:
-            foreshadow_fields = (
-                "description、status（planted/partially_resolved/resolved）、"
-                "scale（small/medium/large）、priority（high/medium/low）、"
-                "related_characters、planted_text、"
-                "target_volume（卷序号或null）、target_arc（弧线标题或null）、"
-                "target_milestone（里程碑序号或null）、target_chapter_hint（建议章节号或null）、"
-                "recommend_reason（推荐理由50字以内）"
-            )
-            foreshadow_recommend_rule = (
-                "  回收目标匹配逻辑：\n"
-                "  - 小伏笔（small）：在当前卷内回收\n"
-                "  - 中伏笔（medium）：在 1-2 卷内回收\n"
-                "  - 大伏笔（large）：跨多卷回收，在关键弧线的高潮阶段回收\n"
-                "  先定目标卷，再匹配弧线，最后匹配里程碑阶段。\n\n"
-            )
-        else:
-            foreshadow_fields = (
-                "description、status（planted/partially_resolved/resolved）、"
-                "scale（small/medium/large）、priority（high/medium/low）、"
-                "related_characters、planted_text"
-            )
-            foreshadow_recommend_rule = ""
-
-        system_prompt = (
-            "你是一位资深小说编辑与剧情分析师。请从章节正文中一次性精准提取以下四类信息。\n\n"
-            "【输出格式要求 — 严格遵守】\n"
-            "1. JSON key 必须使用英文（如 summary、character_changes），禁止使用中文 key\n"
-            "2. 所有字段必须位于 JSON 顶层，不要嵌套在子对象中\n"
-            "3. 不要包含 Markdown 代码块标记（```json）\n"
-            "请严格按以下 JSON 结构输出：\n"
-            "{\n"
-            '  "summary": "150-350字剧情摘要，涵盖所有出场角色、关键转折、重要得失、结局状态",\n'
-            '  "state_changes": "本章不可逆变化（角色死亡、获得宝物、突破境界等），用；分隔",\n'
-            '  "scene_location": "结尾场景具体地点",\n'
-            '  "emotional_state": "结尾情绪基调",\n'
-            '  "cliffhanger": "结尾悬念/钩子（无则留空字符串）",\n'
-            '  "pending_actions": "未完成动作/待解决事项（无则留空字符串）",\n'
-            '  "tension_level": 3,\n'
-            '  "structured_prev_summary": "核心事件：（2-3句）\\n结尾状态：（场景+角色处境）\\n悬念钩子：（悬念）\\n待续线索：（未完成动作）",\n'
-            '  "foreshadowing_updates": [\n'
-            '    {"description":"伏笔描述","status":"planted/partially_resolved/resolved",'
-            '"scale":"small/medium/large","priority":"high/medium/low",'
-            '"related_characters":["角色名"]}\n'
-            "  ],\n"
-            '  "character_changes": [\n'
-            '    {"name":"角色名","current_level":"当前实力等级","status":"alive/injured/missing/dead",'
-            '"location":"当前位置","key_items":["物品1"],"relationships":{"角色B":"关系描述"},'
-            '"significant_events":["事件1"]}\n'
-            "  ]\n"
-            "}\n\n"
-            "【字段说明】\n"
-            "- tension_level：张力等级1-5（1=日常，2=铺垫，3=推进，4=冲突，5=高潮）\n"
-            f"- foreshadowing_updates 每条含：{foreshadow_fields}\n"
-            "  规模判定：small=本卷内可回收，medium=跨1-2卷，large=贯穿全书\n"
-            f"{foreshadow_recommend_rule}"
-            "- character_changes 只提取本章有戏份的角色。\n"
+        # 使用 PromptManager 统一构建 Prompt
+        system_prompt = self._pm.build_extraction_system_prompt(
+            has_plot_context=has_plot_context,
         )
 
         # 构建上下文（可选）
@@ -959,22 +925,30 @@ class GenerationService:
         if has_plot_context:
             plot_block = f"\n【卷结构信息】\n{volume_info}\n\n【弧线信息】\n{arc_info}\n"
 
-        user_prompt = (
-            f"{context_block}"
-            f"{char_hint}{foreshadow_hint}{plot_block}\n\n"
-            f"【第 {chapter_number} 章正文】\n{chapter_content}\n\n"
-            f"请一次性提取以上四类信息。"
+        user_prompt = self._pm.build_extraction_user_prompt(
+            context_block=context_block,
+            char_hint=char_hint,
+            foreshadow_hint=foreshadow_hint,
+            plot_block=plot_block,
+            chapter_number=chapter_number,
+            chapter_content=chapter_content,
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
         except LLMClientError as exc:
             raise GenerationServiceError(f"章节元数据提取失败: {exc}") from exc
 
+        elapsed = time.perf_counter() - start_time
         data = self._parse_json(raw, "chapter_metadata")
+        data["_metrics"] = {
+            "elapsed": round(elapsed, 2),
+            "prompt_tokens": usage.get("prompt_tokens", 0),
+            "completion_tokens": usage.get("completion_tokens", 0),
+        }
         return data
 
     async def generate_timeline_update(
@@ -984,10 +958,12 @@ class GenerationService:
         world_setting: WorldSetting,
         characters: list[Character],
     ) -> TimelineEntry:
-        """调用大模型阅读刚生成的章节正文，提取【本章剧情摘要】和【关键状态变更】。
+        """[DEPRECATED] 请使用 extract_chapter_metadata() 替代。
 
-        这是时间线记忆系统的核心引擎——每次写完一章后调用，
-        将输出持久化到 timeline 数组中，供后续章节的 prompt 注入使用。
+        本方法将在未来版本中删除。extract_chapter_metadata() 已包含所有 timeline 字段，
+        且使用统一的 Prompt Schema。
+
+        调用大模型阅读刚生成的章节正文，提取【本章剧情摘要】和【关键状态变更】。
         """
         world_ctx = self.get_world_context(world_setting)
         char_ctx = self.get_characters_context(characters)
@@ -1017,19 +993,8 @@ class GenerationService:
             "   4=冲突/对峙/危机，5=高潮/生死决战/大反转\n\n"
             "请严格按 JSON 格式输出，不要包含 Markdown 代码块标记。"
         )
-        # 如果章节过长，分段处理确保完整性
-        if len(chapter_content) > 20000:
-            # 章节太长，取开头+中段+结尾，确保覆盖完整剧情
-            chunk_size = 7000
-            start = chapter_content[:chunk_size]
-            mid_start = (len(chapter_content) - chunk_size) // 2
-            middle = chapter_content[mid_start : mid_start + chunk_size]
-            end = chapter_content[-chunk_size:]
-            chapter_text = (
-                f"{start}\n\n... [中间部分] ...\n\n{middle}\n\n... [后续部分] ...\n\n{end}"
-            )
-        else:
-            chapter_text = chapter_content
+        # 统一截断策略：超长章节取开头+中段+结尾
+        chapter_text = _truncate_chapter(chapter_content)
 
         user_prompt = (
             f"【世界观背景】\n{world_ctx[:800]}\n\n"
@@ -1046,7 +1011,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 max_tokens=2048,
@@ -1081,35 +1046,14 @@ class GenerationService:
 
         降级策略：优先使用缓存的上一次成功摘要，而非简单截取末尾。
         """
-        # 章节过长时截取关键部分
-        if len(chapter_content) > 15000:
-            chunk_size = 5000
-            start = chapter_content[:chunk_size]
-            mid_start = (len(chapter_content) - chunk_size) // 2
-            middle = chapter_content[mid_start : mid_start + chunk_size]
-            end = chapter_content[-chunk_size:]
-            chapter_text = f"{start}\n\n... [中间部分] ...\n\n{middle}\n\n... [后续部分] ...\n\n{end}"
-        else:
-            chapter_text = chapter_content
+        # 统一截断策略：超长章节取开头+中段+结尾
+        chapter_text = _truncate_chapter(chapter_content)
 
-        system_prompt = (
-            "你是一位资深小说编辑。你的任务是从章节正文中提取「下一章写作必需的衔接信息」。\n"
-            "请输出以下结构化文本（直接输出内容，不要输出 JSON，不要加任何 Markdown 标记）：\n\n"
-            "格式要求：\n"
-            "核心事件：（3-5句话详细概括本章最重要的剧情推进，包含具体角色名和关键细节）\n"
-            "结尾状态：（场景在哪里、关键角色的情绪/处境如何、正在做什么）\n"
-            "悬念钩子：（本章结尾留下的悬念或吸引读者的钩子，要具体）\n"
-            "待续线索：（本章结束时未完成的动作或下一章应该接住的所有线索）\n\n"
-            "注意：每一项都必须具体、精准，包含角色名、地点、具体事件，不要泛泛而谈。"
-            "这是给下一章写作的衔接指令，信息越详细越好。"
-        )
-        user_prompt = (
-            f"【第 {chapter_number} 章正文】\n{chapter_text}\n\n"
-            f"请提取本章的结构化衔接摘要："
-        )
+        system_prompt = self._pm.build_structured_prev_summary_system_prompt()
+        user_prompt = self._pm.build_structured_prev_summary_user_prompt(chapter_number, chapter_text)
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 max_tokens=2048,
@@ -1157,22 +1101,11 @@ class GenerationService:
             for c in chapter_summaries
         )
 
-        system_prompt = (
-            "你是一位资深小说编辑。你的任务是将多章的详细摘要合并为一个卷级摘要。\n"
-            "要求：\n"
-            "1. 用 400-800 字概括本卷的核心剧情走向，要包含重要角色名和关键细节\n"
-            "2. 提取 3-5 个关键事件（每条不超过 30 字）\n"
-            "3. 为本卷起一个简短标题（不超过 15 字）\n\n"
-            "请严格按以下 JSON 格式输出：\n"
-            '{"title":"卷标题","summary":"卷级摘要（400-800字，包含角色名和关键细节）","key_events":["事件1","事件2","事件3"]}'
-        )
-
-        user_prompt = (
-            f"以下是第 {start_chapter} 章到第 {end_chapter} 章的剧情摘要：\n\n{chapters_text}"
-        )
+        system_prompt = self._pm.build_volume_summary_system_prompt()
+        user_prompt = self._pm.build_volume_summary_user_prompt(start_chapter, end_chapter, chapters_text)
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=2048)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=2048)
         except LLMClientError as exc:
             raise GenerationServiceError(f"卷级摘要生成失败: {exc}") from exc
 
@@ -1211,22 +1144,13 @@ class GenerationService:
             for v in volume_summaries
         )
 
-        system_prompt = (
-            "你是一位资深小说编辑。你的任务是基于各卷摘要，生成全书核心主线摘要。\n"
-            "要求：用 200-400 字概括整本书的核心主线、主题和走向，包含主角名和关键转折。\n\n"
-            "请严格按以下 JSON 格式输出：\n"
-            '{"summary":"全书核心主线摘要（200-400字，包含主角名和关键转折）"}'
+        system_prompt = self._pm.build_novel_summary_system_prompt()
+        user_prompt = self._pm.build_novel_summary_user_prompt(
+            title, genre, total_chapters, volumes_text, world_description
         )
-
-        user_prompt = (
-            f"书名：{title}\n类型：{genre}\n当前进度：{total_chapters} 章\n\n"
-            f"各卷摘要：\n{volumes_text}"
-        )
-        if world_description:
-            user_prompt += f"\n\n世界观概述：{world_description[:500]}"
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=2048)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=2048)
         except LLMClientError as exc:
             raise GenerationServiceError(f"全书摘要生成失败: {exc}") from exc
 
@@ -1333,7 +1257,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
         except LLMClientError as exc:
             raise GenerationServiceError(f"弧线续写规划生成失败: {exc}") from exc
 
@@ -1383,7 +1307,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=4096)
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt, max_tokens=4096)
         except LLMClientError as exc:
             raise GenerationServiceError(f"弧线级摘要生成失败: {exc}") from exc
 
@@ -1456,7 +1380,7 @@ class GenerationService:
         )
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 response_format={"type": "json_object"},
@@ -1472,6 +1396,9 @@ class GenerationService:
                 title=it.get("title", f"小节 {i + 1}"),
                 description=it.get("description", ""),
                 tension_level=it.get("tension_level", 3),
+                event_type=it.get("event_type", "SIDE_EVENT"),
+                goal=it.get("goal", ""),
+                conflict=it.get("conflict", ""),
             )
             for i, it in enumerate(items_data)
         ]
@@ -1485,16 +1412,26 @@ class GenerationService:
             # 降级：根据张力等级生成默认细纲
             if chapter_tension <= 2:
                 items = [
-                    ChapterOutlineItem(order=1, title="氛围铺展", description="环境描写与角色日常", tension_level=1),
-                    ChapterOutlineItem(order=2, title="角色互动", description="轻松对话或内心独白", tension_level=2),
+                    ChapterOutlineItem(order=1, title="氛围铺展", description="环境描写与角色日常", tension_level=1, event_type="MAIN_EVENT", goal="营造氛围"),
+                    ChapterOutlineItem(order=2, title="角色互动", description="轻松对话或内心独白", tension_level=2, event_type="SIDE_EVENT", goal="人物塑造"),
                 ]
             else:
                 items = [
-                    ChapterOutlineItem(order=1, title="开篇引入", description="引入本章场景和冲突", tension_level=3),
-                    ChapterOutlineItem(order=2, title="情节发展", description="推进本章核心情节", tension_level=3),
-                    ChapterOutlineItem(order=3, title="高潮转折", description="本章高潮部分", tension_level=4),
-                    ChapterOutlineItem(order=4, title="收尾悬念", description="为下一章埋下伏笔", tension_level=3),
+                    ChapterOutlineItem(order=1, title="开篇引入", description="引入本章场景和冲突", tension_level=3, event_type="MAIN_EVENT", goal="推进剧情"),
+                    ChapterOutlineItem(order=2, title="情节发展", description="推进本章核心情节", tension_level=3, event_type="SIDE_EVENT", goal="丰富细节"),
+                    ChapterOutlineItem(order=3, title="高潮转折", description="本章高潮部分", tension_level=4, event_type="DETAIL", goal="情绪渲染"),
+                    ChapterOutlineItem(order=4, title="收尾悬念", description="为下一章埋下伏笔", tension_level=3, event_type="DETAIL", goal="埋下伏笔"),
                 ]
+
+        # Soft Audit：自动修复轻度违规
+        from services.chapter_capacity import soft_audit
+        items_dicts = [it.model_dump() for it in items]
+        audit_result = soft_audit(items_dicts, words_per_chapter, chapter_tension)
+        if audit_result.status == "AUTO_FIXED":
+            logger.info("Soft Audit 修复: %s", audit_result.fixes_applied)
+            items = [
+                ChapterOutlineItem(**it) for it in audit_result.items
+            ]
 
         return ChapterOutline(
             chapter_number=chapter_number,
@@ -1527,6 +1464,8 @@ class GenerationService:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        story_context: str = "",
+        relationship_context: str = "",
     ) -> Chapter:
         """基于用户确认/编辑后的章内细纲，生成章节正文。
 
@@ -1535,6 +1474,17 @@ class GenerationService:
 
         AI 严格顺着每个小节深度扩写，强制卡死字数到 words_per_chapter 左右。
         """
+        # Hard Audit：扩写前守门员
+        from services.chapter_capacity import hard_audit
+        items_dicts = [it.model_dump() for it in chapter_outline.items]
+        audit_result = hard_audit(items_dicts, words_per_chapter, chapter_outline.chapter_tension)
+        if audit_result.status == "FAIL":
+            violations_str = "；".join(audit_result.violations)
+            suggestions_str = "；".join(audit_result.fixes_applied)
+            raise GenerationServiceError(
+                f"细纲容量超载，无法扩写。问题：{violations_str}。建议：{suggestions_str}"
+            )
+
         budget = TokenBudget(
             context_window=settings.LLM_CONTEXT_WINDOW,
             max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
@@ -1559,6 +1509,8 @@ class GenerationService:
             character_states_context=character_states_context,
             foreshadowing_context=foreshadowing_context,
             smart_context=smart_context,
+            story_context=story_context,
+            relationship_context=relationship_context,
         )
         user_prompt = self._pm.build_chapter_from_outline_user_prompt(
             world_ctx,
@@ -1579,7 +1531,7 @@ class GenerationService:
         single_max_tokens = max(8192, int(words_per_chapter * 2.5))
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 response_format={"type": "json_object"},
@@ -1635,6 +1587,8 @@ class GenerationService:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        story_context: str = "",
+        relationship_context: str = "",
     ) -> AsyncGenerator[dict[str, object], None]:
         """基于章内细纲流式扩写正文，逐 chunk yield SSE 事件。
 
@@ -1664,6 +1618,8 @@ class GenerationService:
             character_states_context=character_states_context,
             foreshadowing_context=foreshadowing_context,
             smart_context=smart_context,
+            story_context=story_context,
+            relationship_context=relationship_context,
         )
         user_prompt = self._pm.build_chapter_from_outline_stream_prompt(
             world_ctx,
@@ -1728,6 +1684,8 @@ class GenerationService:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        story_context: str = "",
+        relationship_context: str = "",
     ) -> Chapter:
         """基于世界观、角色和剧情节点生成章节内容。
 
@@ -1766,6 +1724,8 @@ class GenerationService:
             character_states_context=character_states_context,
             foreshadowing_context=foreshadowing_context,
             smart_context=smart_context,
+            story_context=story_context,
+            relationship_context=relationship_context,
         )
         user_prompt = self._pm.build_chapter_user_prompt(
             world_ctx,
@@ -1784,7 +1744,7 @@ class GenerationService:
         single_max_tokens = max(8192, int(words_per_chapter * 2.5))
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 response_format={"type": "json_object"},
@@ -1835,7 +1795,7 @@ class GenerationService:
         )
 
         try:
-            raw_text = await self._llm.generate(prompt=user_prompt)
+            raw_text, _usage = await self._llm.generate(prompt=user_prompt)
         except LLMClientError as exc:
             raise GenerationServiceError(f"书名重新生成失败: {exc}") from exc
 
@@ -1862,7 +1822,7 @@ class GenerationService:
         )
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -1895,7 +1855,7 @@ class GenerationService:
         )
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -1918,7 +1878,7 @@ class GenerationService:
         user_prompt = self._pm.build_random_idea_user_prompt(examples_text)
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -1941,7 +1901,7 @@ class GenerationService:
         user_prompt = self._pm.build_random_idea_full_user_prompt(preset_context, preferred_style)
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -1999,6 +1959,8 @@ class GenerationService:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        story_context: str = "",
+        relationship_context: str = "",
     ) -> AsyncGenerator[dict[str, object], None]:
         """流式生成章节正文，逐 chunk yield SSE 事件。
 
@@ -2032,6 +1994,8 @@ class GenerationService:
             character_states_context=character_states_context,
             foreshadowing_context=foreshadowing_context,
             smart_context=smart_context,
+            story_context=story_context,
+            relationship_context=relationship_context,
         )
         user_prompt = self._pm.build_chapter_stream_user_prompt(
             world_ctx,
@@ -2134,7 +2098,7 @@ class GenerationService:
         )
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=f"{stable_context}\n\n{outline_prompt}",
                 system_prompt=system_prompt,
                 response_format={"type": "json_object"},
@@ -2252,7 +2216,7 @@ class GenerationService:
         batch_timeout = max(settings.LLM_TIMEOUT, batch_size * 30)
 
         try:
-            raw_text = await self._llm.generate(
+            raw_text, _usage = await self._llm.generate(
                 prompt=f"{stable_context}\n\n{expand_prompt}",
                 system_prompt=system_prompt,
                 response_format={"type": "json_object"},
@@ -2784,7 +2748,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -2851,7 +2815,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )
@@ -2901,7 +2865,7 @@ class GenerationService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )

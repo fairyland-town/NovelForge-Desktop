@@ -1,20 +1,29 @@
-"""状态提取服务 — 从章节正文中一次性提取角色状态变化和伏笔推进。
+"""[DEPRECATED] 状态提取服务 — 从章节正文中一次性提取角色状态变化和伏笔推进。
 
-这是超长篇小说质量保障体系的核心引擎：
-- 每章生成后调用一次，同时产出角色状态更新和伏笔更新
-- 供 character_registry 和 foreshadowing_registry 使用
-- 避免多次 LLM 调用，节省 token 开销
+.. deprecated::
+    本模块已废弃，请使用 `GenerationService.extract_chapter_metadata()` 替代。
+    extract_chapter_metadata() 使用统一的 Prompt Schema（ChapterExtractionResult），
+    且包含 story_changes 字段。
+
+    本模块将在确认无引用后删除。
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import warnings
 from dataclasses import dataclass, field
 
 from engine.llm_client import LLMClient, LLMClientError
 
 logger = logging.getLogger(__name__)
+
+warnings.warn(
+    "state_extraction_service 已废弃，请使用 GenerationService.extract_chapter_metadata() 替代",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 
 @dataclass
@@ -122,7 +131,7 @@ class StateExtractionService:
         )
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )

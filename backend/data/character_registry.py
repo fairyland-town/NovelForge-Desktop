@@ -38,8 +38,17 @@ class CharacterRegistry:
     按 workspace + novel_title 隔离，持久化到 character_registry.json。
     """
 
-    def __init__(self, registry_path: Path) -> None:
+    def __init__(
+        self,
+        registry_path: Path,
+        storage: object | None = None,
+        workspace: str = "",
+        novel_title: str = "",
+    ) -> None:
         self._path = registry_path
+        self._storage = storage
+        self._workspace = workspace
+        self._novel_title = novel_title
         self._characters: dict[str, CharacterState] = {}
         self._load()
 
@@ -47,6 +56,17 @@ class CharacterRegistry:
 
     def _load(self) -> None:
         """从磁盘加载注册表。"""
+        if self._storage is not None:
+            # 走 StorageDriver
+            data = self._storage.load("character_registry", self._workspace, self._novel_title)
+            if data is None:
+                return
+            for name, state_dict in data.get("characters", {}).items():
+                self._characters[name] = CharacterState(**state_dict)
+            logger.info("角色注册表加载成功: %d 个角色", len(self._characters))
+            return
+
+        # 原有逻辑：直接文件 I/O
         if not self._path.exists():
             return
         try:
@@ -60,11 +80,19 @@ class CharacterRegistry:
 
     def save(self) -> None:
         """原子写入注册表到磁盘。"""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "characters": {name: asdict(state) for name, state in self._characters.items()},
         }
+
+        if self._storage is not None:
+            # 走 StorageDriver
+            self._storage.save("character_registry", payload, self._workspace, self._novel_title)
+            logger.info("角色注册表保存成功: %d 个角色", len(self._characters))
+            return
+
+        # 原有逻辑：直接文件 I/O
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self._path.with_suffix(".json.tmp")
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
@@ -202,8 +230,18 @@ class CharacterRegistry:
         return "\n".join(lines)
 
 
-def get_character_registry(workspace: str, novel_title: str) -> CharacterRegistry:
-    """获取角色注册表实例（每次新建，依赖文件持久化）。"""
+def get_character_registry(
+    workspace: str,
+    novel_title: str,
+    storage: object | None = None,
+) -> CharacterRegistry:
+    """获取角色注册表实例（每次新建，依赖文件持久化）。
+
+    Args:
+        workspace: 工作区标识。
+        novel_title: 小说标题。
+        storage: 可选 StorageDriver 实例。传入后走 StorageDriver 存储。
+    """
     from data.local_json_driver import _novel_dir
     path = _novel_dir(workspace, novel_title) / "character_registry.json"
-    return CharacterRegistry(path)
+    return CharacterRegistry(path, storage=storage, workspace=workspace, novel_title=novel_title)

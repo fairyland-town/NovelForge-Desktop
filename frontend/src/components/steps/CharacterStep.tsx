@@ -3,7 +3,7 @@
   ────────────────────────────────────────────── */
 
 import { useState, useEffect } from 'react'
-import { generateBatchCharacters, generateCharacter, generateExtraCharacter } from '../../services/api'
+import { generateBatchCharacters, generateCharacter, generateExtraCharacter, preseedRegistries } from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
 import ReadOnlyBanner from '../ReadOnlyBanner'
@@ -193,6 +193,14 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
    }
 
    setCharacters(sanitized)
+
+   // Registry 冷启动：预填充关系数据
+   try {
+    const plot = useGenerationStore.getState().plot
+    await preseedRegistries(sanitized, plot)
+   } catch {
+    // 预填充失败不影响主流程
+   }
   } catch (e: unknown) {
    setError(e instanceof Error ? e.message : '批量生成角色失败')
   } finally {

@@ -74,6 +74,24 @@ async def get_optional_novel_context(
     return (workspace, novel_title)
 
 
+async def get_state_manager(
+    ctx: tuple[str, str] = None,
+) -> object:
+    """获取 StateManager 实例（请求级生命周期，无缓存）。
+
+    使用方式：
+        @router.get("/example")
+        async def example(sm = Depends(get_state_manager)):
+            registry = sm.get_story_registry()
+    """
+    from state.state_manager import StateManager
+
+    if ctx is None:
+        ctx = await get_novel_context()
+    workspace, novel_title = ctx
+    return StateManager(workspace, novel_title)
+
+
 def load_registry_context(
     workspace: str,
     novel_title: str,
@@ -81,18 +99,20 @@ def load_registry_context(
     character_names: list[str] | None = None,
     chapter_outline_text: str = "",
     timeline: list | None = None,
-) -> tuple[str, str, str]:
-    """加载角色状态、伏笔清单、智能上下文。
+) -> tuple[str, str, str, str, str]:
+    """加载角色状态、伏笔清单、智能上下文、故事状态、人物关系。
 
     Returns:
-        (character_states_context, foreshadowing_context, smart_context)
+        (character_states_context, foreshadowing_context, smart_context, story_context, relationship_context)
     """
     char_ctx = ""
     foreshadow_ctx = ""
     smart_ctx = ""
+    story_ctx = ""
+    rel_ctx = ""
 
     if not workspace or not novel_title:
-        return char_ctx, foreshadow_ctx, smart_ctx
+        return char_ctx, foreshadow_ctx, smart_ctx, story_ctx, rel_ctx
 
     try:
         from data.character_registry import get_character_registry
@@ -118,4 +138,24 @@ def load_registry_context(
     except Exception as exc:
         logger.debug("智能上下文检索失败: %s", exc)
 
-    return char_ctx, foreshadow_ctx, smart_ctx
+    try:
+        from state.state_manager import StateManager
+        sm = StateManager(workspace, novel_title)
+        story_registry = sm.get_story_registry()
+        story_ctx = story_registry.build_context_for_chapter(
+            character_names=character_names,
+            current_chapter=chapter_number,
+        )
+    except Exception as exc:
+        logger.debug("加载故事状态上下文失败: %s", exc)
+
+    try:
+        from state.state_manager import StateManager
+        sm = StateManager(workspace, novel_title)
+        rel_registry = sm.get_relationship_registry()
+        if character_names:
+            rel_ctx = rel_registry.build_context_for_chapter(character_names)
+    except Exception as exc:
+        logger.debug("加载人物关系上下文失败: %s", exc)
+
+    return char_ctx, foreshadow_ctx, smart_ctx, story_ctx, rel_ctx

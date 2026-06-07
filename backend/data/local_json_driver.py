@@ -60,9 +60,11 @@ class LocalJsonDriver(StorageDriver):
         self,
         draft_path: Path | None = None,
         ideas_path: Path | None = None,
+        event_bus: object | None = None,
     ) -> None:
         # 从环境变量获取设备 ID，默认 local_dev
         self._device_id: str = getattr(settings, "DEVICE_ID", None) or "local_dev"
+        self._event_bus = event_bus
 
     @staticmethod
     def _resolve_draft_path(workspace: str, novel_title: str = "") -> Path:
@@ -350,6 +352,8 @@ class LocalJsonDriver(StorageDriver):
         self._atomic_write(path, wrapped)
         # 同步更新索引
         self._update_index_entry(chapter_number, self._extract_meta(data), workspace, novel_title)
+        # 发布 ChapterSaved 事件（保存成功后）
+        self._publish_chapter_saved(chapter_number, data, workspace, novel_title)
 
     def export_chapter_to_txt(self, chapter_number: int, data: dict[str, Any], workspace: str = "", novel_title: str = "") -> None:
         """手动导出章节为 txt 文件（用户明确请求时调用）。"""
@@ -434,3 +438,72 @@ class LocalJsonDriver(StorageDriver):
         self._save_index(result, workspace, novel_title)
         logger.info("章节索引重建完成: %d 章", len(result))
         return len(result)
+
+    # ── 事件发布 ──────────────────────────────────────────
+
+    def _publish_chapter_saved(
+        self, chapter_number: int, data: dict[str, Any], workspace: str, novel_title: str
+    ) -> None:
+        """发布 ChapterSaved 事件。event_bus 为 None 时静默跳过。"""
+        if self._event_bus is None:
+            return
+        try:
+            from events.schemas import ChapterSaved
+            import time
+
+            event = ChapterSaved(
+                workspace=workspace,
+                novel_title=novel_title,
+                timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                chapter_number=chapter_number,
+                chapter_data=data,
+            )
+            self._event_bus.publish(event)
+        except Exception:
+            logger.exception("发布 ChapterSaved 事件失败（不影响保存）")
+
+    # ── 通用键值接口（Registry 系统使用） ──────────────────
+
+    @staticmethod
+    def _generic_path(key: str, workspace: str, novel_title: str, subdir: str) -> Path:
+        """解析通用键值的文件路径：{novel_dir}/{subdir}/{key}.json"""
+        return _novel_dir(workspace, novel_title) / subdir / f"{key}.json"
+
+    def save(self, key: str, data: Any, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> None:
+        """通用键值写入，使用 metadata 包裹和原子写入。"""
+        path = self._generic_path(key, workspace, novel_title, subdir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing = self._atomic_read(path)
+        old_version = self._extract_version(existing) if existing else 0
+        wrapped = self._wrap_with_metadata(data, old_version)
+        self._atomic_write(path, wrapped)
+
+    def load(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> Any | None:
+        """通用键值读取，兼容旧格式（无 metadata 包裹）。"""
+        path = self._generic_path(key, workspace, novel_title, subdir)
+        wrapped = self._atomic_read(path)
+        if wrapped is None:
+            return None
+        return self._extract_data(wrapped)
+
+    def delete(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> bool:
+        """通用键值删除。文件不存在返回 False。"""
+        path = self._generic_path(key, workspace, novel_title, subdir)
+        if not path.exists():
+            return False
+        try:
+            path.unlink()
+            logger.info("已删除: %s", path)
+            return True
+        except OSError as exc:
+            logger.exception("删除失败: %s — %s", path, exc)
+            return False
+
+    def exists(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> bool:
+        """检查键值文件是否存在。"""
+        path = self._generic_path(key, workspace, novel_title, subdir)
+        return path.exists()
+
+    def resolve_path(self, key: str, workspace: str = "", novel_title: str = "", subdir: str = "registries") -> Path:
+        """解析键值对应的文件路径。"""
+        return self._generic_path(key, workspace, novel_title, subdir)

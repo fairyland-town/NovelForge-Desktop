@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { generatePlot, generateBookDescription, generateArcsForVolume, splitVolume } from '../../services/api'
+import { generatePlot, generateBookDescription, generateArcsForVolume, splitVolume, preseedRegistries } from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
 import ReadOnlyBanner from '../ReadOnlyBanner'
@@ -312,6 +312,14 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
    setPlot(result)
    // 同步设置 plot_idea 用于展示
    setPlotIdea(result.core_conflict)
+
+   // Registry 冷启动：预填充故事结构数据
+   try {
+    const characters = useGenerationStore.getState().characters
+    await preseedRegistries(characters, result)
+   } catch {
+    // 预填充失败不影响主流程
+   }
   } catch (e: unknown) {
    setError(e instanceof Error ? e.message : '推演失败')
   } finally {

@@ -185,7 +185,7 @@ class RandomIdeasManager:
         user_prompt = pm.build_replenish_user_prompt(style=style, examples=examples)
 
         try:
-            raw = await llm.generate(
+            raw, _usage = await llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )

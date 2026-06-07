@@ -1044,6 +1044,8 @@ class PromptManager:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        relationship_context: str = "",
+        story_context: str = "",
     ) -> str:
         """章内细纲生成的 System Prompt。
 
@@ -1076,6 +1078,13 @@ class PromptManager:
             if block:
                 prompt += f"\n\n{block}"
 
+        if relationship_context:
+            block = relationship_context
+            if budget:
+                block = budget.consume_or_omit(block, label="人物关系")
+            if block:
+                prompt += f"\n\n{block}"
+
         if foreshadowing_context:
             block = foreshadowing_context
             if budget:
@@ -1087,6 +1096,13 @@ class PromptManager:
             block = smart_context
             if budget:
                 block = budget.consume_or_omit(block, label="相关历史")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if story_context:
+            block = story_context
+            if budget:
+                block = budget.consume_or_omit(block, label="故事状态")
             if block:
                 prompt += f"\n\n{block}"
 
@@ -1128,19 +1144,35 @@ class PromptManager:
         lines.append(pacing_block)
         lines.append(
             f"请根据以上上下文，为第 {chapter_number} 章设计情节小节。\n\n"
+            f"【章节容量控制】\n"
+            f"本章只允许推进一个核心剧情事件（MAIN_EVENT）。\n"
+            f"核心剧情事件必须满足以下条件之一：\n"
+            f"- 角色命运发生变化\n"
+            f"- 关系发生重大变化\n"
+            f"- 冲突进入新阶段\n"
+            f"- 获得关键能力\n"
+            f"- 获得关键情报\n\n"
+            f"除此之外的内容，应作为：\n"
+            f"- SIDE_EVENT：人物塑造、世界观展示、关系推进、伏笔埋设\n"
+            f"- DETAIL：情绪变化、心理活动、环境描写、氛围塑造\n\n"
+            f"请优先保证：一个主事件写深，而不是多个主事件同时推进。\n"
+            f"禁止在同一章连续完成多个重大剧情节点。\n\n"
             f"【张力与小节数规则】\n"
             f"- 如果节奏控制指令要求本章为「呼吸章」（张力1-2级）：安排 1-2 个小节，"
             f"聚焦氛围营造、角色闲聊、内心独白、世界观展开，不需要强情节推进。\n"
             f"- 如果张力3级（正常推进）：安排 2-3 个小节，有起承转合但不必每节都有冲突。\n"
             f"- 如果张力4-5级（高张力/高潮章）：安排 3-4 个小节，节奏紧凑，冲突密集。\n\n"
             f"【设计要求】\n"
-            f"1. 每个小节标注张力等级（tension_level: 1-5）。\n"
-            f"   - 1=日常/氛围描写，2=铺垫/闲聊/内心戏，3=推进/转折，4=冲突/对峙，5=高潮/生死决战\n"
+            f"1. 每个小节标注：\n"
+            f"   - tension_level: 张力等级 1-5\n"
+            f"   - event_type: 事件类型 MAIN_EVENT / SIDE_EVENT / DETAIL\n"
+            f"   - goal: 本节最终达成什么目标\n"
+            f"   - conflict: 本节核心阻碍/冲突（DETAIL 可留空）\n"
             f"2. 小节之间要有逻辑连贯性。\n"
             f"3. 将节奏控制指令中的要求落实到每个小节中。\n"
             f"4. 总字数目标约为 {words_per_chapter} 字左右，合理分配到各个小节。\n\n"
             f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
-            f'{{"title":"第{chapter_number}章标题","chapter_tension":本章整体张力等级1-5,"items":[{{"order":1,"title":"小节标题","description":"展开描述","tension_level":张力等级1-5}}]}}'
+            f'{{"title":"第{chapter_number}章标题","chapter_tension":本章整体张力等级1-5,"items":[{{"order":1,"title":"小节标题","description":"展开描述","tension_level":张力等级1-5,"event_type":"MAIN_EVENT/SIDE_EVENT/DETAIL","goal":"本节目标","conflict":"本节冲突"}}]}}'
         )
         return "\n\n".join(lines)
 
@@ -1183,6 +1215,8 @@ class PromptManager:
         character_states_context: str = "",
         foreshadowing_context: str = "",
         smart_context: str = "",
+        story_context: str = "",
+        relationship_context: str = "",
     ) -> str:
         """章节生成的 System Prompt。
 
@@ -1224,6 +1258,13 @@ class PromptManager:
             if block:
                 prompt += f"\n\n{block}"
 
+        if relationship_context:
+            block = relationship_context
+            if budget:
+                block = budget.consume_or_omit(block, label="人物关系")
+            if block:
+                prompt += f"\n\n{block}"
+
         if foreshadowing_context:
             block = foreshadowing_context
             if budget:
@@ -1235,6 +1276,13 @@ class PromptManager:
             block = smart_context
             if budget:
                 block = budget.consume_or_omit(block, label="相关历史")
+            if block:
+                prompt += f"\n\n{block}"
+
+        if story_context:
+            block = story_context
+            if budget:
+                block = budget.consume_or_omit(block, label="故事状态")
             if block:
                 prompt += f"\n\n{block}"
 
@@ -2265,7 +2313,7 @@ class PromptManager:
             output_format = (
                 "请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
                 '{"foreshadowing": [\n'
-                '  {"content": "伏笔内容描述", "scale": "small/medium/large", "priority": "high/medium/low", '
+                '  {"description": "伏笔内容描述", "scale": "small/medium/large", "priority": "high/medium/low", '
                 '"planted_text": "原文片段（50字以内）", '
                 '"target_volume": 卷序号或null, "target_arc": "弧线标题或null", '
                 '"target_milestone": 里程碑序号或null, "target_chapter_hint": 建议章节号或null, '
@@ -2278,7 +2326,7 @@ class PromptManager:
             output_format = (
                 "请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
                 '{"foreshadowing": [\n'
-                '  {"content": "伏笔内容描述", "scale": "small/medium/large", "priority": "high/medium/low", "planted_text": "原文片段（50字以内）"}\n'
+                '  {"description": "伏笔内容描述", "scale": "small/medium/large", "priority": "high/medium/low", "planted_text": "原文片段（50字以内）"}\n'
                 "]}\n\n"
                 "如果没有发现新伏笔，输出空数组：{\"foreshadowing\": []}"
             )
@@ -2289,7 +2337,7 @@ class PromptManager:
         if existing_foreshadowing:
             existing_text = "\n\n【已有伏笔（避免重复检测）】\n"
             for fs in existing_foreshadowing[:10]:  # 只显示前10个
-                existing_text += f"- {fs.get('content', '')}\n"
+                existing_text += f"- {fs.get('description', fs.get('content', ''))}\n"
 
         plot_text = ""
         if has_plot_context:
@@ -2766,5 +2814,209 @@ class PromptManager:
             f'"summary":"本章摘要（150-300字，涵盖角色、转折、结局）","state_changes":"状态变更"}}'
             f"]}}"
         )
+
+    # ── 章节元数据提取 Prompt（统一 schema） ──────────────────
+
+    @staticmethod
+    def build_extraction_system_prompt(
+        has_plot_context: bool = False,
+    ) -> str:
+        """章节元数据提取的 System Prompt。
+
+        统一 schema：所有提取 Prompt 必须使用此方法，禁止在其他位置内联构建。
+        输出格式遵循 ChapterExtractionResult 定义。
+
+        Args:
+            has_plot_context: 是否有卷/弧线上下文（影响伏笔字段数量）。
+        """
+        if has_plot_context:
+            foreshadow_fields = (
+                "description、status（planted/partially_resolved/resolved）、"
+                "scale（small/medium/large）、priority（high/medium/low）、"
+                "related_characters、planted_text、"
+                "target_volume（卷序号或null）、target_arc（弧线标题或null）、"
+                "target_milestone（里程碑序号或null）、target_chapter_hint（建议章节号或null）、"
+                "recommend_reason（推荐理由50字以内）"
+            )
+            foreshadow_recommend_rule = (
+                "  回收目标匹配逻辑：\n"
+                "  - 小伏笔（small）：在当前卷内回收\n"
+                "  - 中伏笔（medium）：在 1-2 卷内回收\n"
+                "  - 大伏笔（large）：跨多卷回收，在关键弧线的高潮阶段回收\n"
+                "  先定目标卷，再匹配弧线，最后匹配里程碑阶段。\n\n"
+            )
+        else:
+            foreshadow_fields = (
+                "description、status（planted/partially_resolved/resolved）、"
+                "scale（small/medium/large）、priority（high/medium/low）、"
+                "related_characters、planted_text"
+            )
+            foreshadow_recommend_rule = ""
+
+        return (
+            "你是一位资深小说编辑与剧情分析师。请从章节正文中一次性精准提取以下五类信息。\n\n"
+            "【输出格式要求 — 严格遵守】\n"
+            "1. JSON key 必须使用英文（如 summary、character_changes），禁止使用中文 key\n"
+            "2. 所有字段必须位于 JSON 顶层，不要嵌套在子对象中\n"
+            "3. 不要包含 Markdown 代码块标记（```json）\n"
+            "请严格按以下 JSON 结构输出：\n"
+            "{\n"
+            '  "summary": "200-400字剧情摘要，涵盖所有出场角色、关键转折、重要得失、结局状态",\n'
+            '  "state_changes": "本章不可逆变化（角色死亡、获得宝物、突破境界等），用；分隔",\n'
+            '  "scene_location": "结尾场景具体地点",\n'
+            '  "emotional_state": "结尾情绪基调",\n'
+            '  "cliffhanger": "结尾悬念/钩子（无则留空字符串）",\n'
+            '  "pending_actions": "未完成动作/待解决事项（无则留空字符串）",\n'
+            '  "tension_level": 3,\n'
+            '  "structured_prev_summary": "核心事件：（2-3句）\\n结尾状态：（场景+角色处境）\\n悬念钩子：（悬念）\\n待续线索：（未完成动作）",\n'
+            '  "foreshadowing_updates": [\n'
+            '    {"description":"伏笔描述","status":"planted/partially_resolved/resolved",'
+            '"scale":"small/medium/large","priority":"high/medium/low",'
+            '"related_characters":["角色名"]}\n'
+            "  ],\n"
+            '  "character_changes": [\n'
+            '    {"name":"角色名","current_level":"当前实力等级","status":"alive/injured/missing/dead",'
+            '"location":"当前位置","key_items":["物品1"],"relationships":{"角色B":"关系描述"},'
+            '"significant_events":["事件1"]}\n'
+            "  ],\n"
+            '  "story_changes": {\n'
+            '    "new_conflicts": [{"description":"冲突描述","related_characters":["角色A","角色B"],"related_locations":["地点A"]}],\n'
+            '    "resolved_conflicts": [{"description":"本章解决的冲突描述","related_characters":["角色A"]}],\n'
+            '    "new_dramatic_questions": [{"question":"新提出的戏剧问题"}],\n'
+            '    "new_future_targets": [{"target":"新出现的未来剧情目标"}]\n'
+            "  }\n"
+            "}\n\n"
+            "【字段说明】\n"
+            "- tension_level：张力等级1-5（1=日常，2=铺垫，3=推进，4=冲突，5=高潮）\n"
+            f"- foreshadowing_updates 每条含：{foreshadow_fields}\n"
+            "  规模判定：small=本卷内可回收，medium=跨1-2卷，large=贯穿全书\n"
+            f"{foreshadow_recommend_rule}"
+            "- character_changes 只提取本章有戏份的角色。\n"
+            "- story_changes 提取本章的故事结构变化：\n"
+            "  - new_conflicts：本章新出现的矛盾冲突，每条必须包含：\n"
+            "    - description：冲突描述（必须包含相关角色名）\n"
+            "    - related_characters：涉及的角色名列表（必须填写）\n"
+            "    - related_locations：涉及的地点列表（如有）\n"
+            "  - resolved_conflicts：本章解决或缓和的已有冲突\n"
+            '  - new_dramatic_questions：本章新提出的悬念问题（如"他能否活下来？""幕后黑手是谁？"）\n'
+            '  - new_future_targets：本章暗示或明确的未来剧情方向（如"前往北荒""寻找解药"）\n'
+            "  如果本章没有故事结构变化，story_changes 的各子字段可以为空数组。\n"
+        )
+
+    @staticmethod
+    def build_extraction_user_prompt(
+        context_block: str = "",
+        char_hint: str = "",
+        foreshadow_hint: str = "",
+        plot_block: str = "",
+        chapter_number: int = 1,
+        chapter_content: str = "",
+    ) -> str:
+        """章节元数据提取的 User Prompt。
+
+        统一 schema：所有提取 Prompt 必须使用此方法，禁止在其他位置内联构建。
+
+        Args:
+            context_block: 世界观+角色上下文。
+            char_hint: 已知角色名列表。
+            foreshadow_hint: 已有伏笔列表。
+            plot_block: 卷/弧线结构信息。
+            chapter_number: 章节号。
+            chapter_content: 章节正文。
+        """
+        return (
+            f"{context_block}"
+            f"{char_hint}{foreshadow_hint}{plot_block}\n\n"
+            f"【第 {chapter_number} 章正文】\n{chapter_content}\n\n"
+            f"请一次性提取以上五类信息。"
+        )
+
+    @staticmethod
+    def build_style_analysis_system_prompt() -> str:
+        """风格分析的 System Prompt。"""
+        return (
+            "你是一位资深文学编辑与风格分析师。"
+            "你会从给定的小说文段中精准分析作者的文风、节奏和行文特点。"
+        )
+
+    @staticmethod
+    def build_style_analysis_user_prompt(raw_text: str) -> str:
+        """风格分析的 User Prompt。"""
+        return (
+            f"请分析以下爆款小说文段的风格特征。\n\n"
+            f"【文段】\n{raw_text[:2000]}\n\n"
+            f"请严格按以下 JSON 格式输出（不要包含 Markdown 代码块标记）：\n"
+            f'{{"writing_style":"文风特点描述（如：短句密集、大量心理描写、口语化）","pacing":"节奏特点描述（如：快节奏冲突推进、慢热细腻铺垫）","characteristics":"行文特点描述（如：大量环境描写烘托气氛、对话推进剧情）"}}'
+        )
+
+    @staticmethod
+    def build_structured_prev_summary_system_prompt() -> str:
+        """结构化前文摘要的 System Prompt。"""
+        return (
+            "你是一位资深小说编辑。你的任务是从章节正文中提取「下一章写作必需的衔接信息」。\n"
+            "请输出以下结构化文本（直接输出内容，不要输出 JSON，不要加任何 Markdown 标记）：\n\n"
+            "格式要求：\n"
+            "核心事件：（3-5句话详细概括本章最重要的剧情推进，包含具体角色名和关键细节）\n"
+            "结尾状态：（场景在哪里、关键角色的情绪/处境如何、正在做什么）\n"
+            "悬念钩子：（本章结尾留下的悬念或吸引读者的钩子，要具体）\n"
+            "待续线索：（本章结束时未完成的动作或下一章应该接住的所有线索）\n\n"
+            "注意：每一项都必须具体、精准，包含角色名、地点、具体事件，不要泛泛而谈。"
+            "这是给下一章写作的衔接指令，信息越详细越好。"
+        )
+
+    @staticmethod
+    def build_structured_prev_summary_user_prompt(chapter_number: int, chapter_text: str) -> str:
+        """结构化前文摘要的 User Prompt。"""
+        return (
+            f"【第 {chapter_number} 章正文】\n{chapter_text}\n\n"
+            f"请提取本章的结构化衔接摘要："
+        )
+
+    @staticmethod
+    def build_volume_summary_system_prompt() -> str:
+        """卷级摘要的 System Prompt。"""
+        return (
+            "你是一位资深小说编辑。你的任务是将多章的详细摘要合并为一个卷级摘要。\n"
+            "要求：\n"
+            "1. 用 400-800 字概括本卷的核心剧情走向，要包含重要角色名和关键细节\n"
+            "2. 提取 3-5 个关键事件（每条不超过 30 字）\n"
+            "3. 为本卷起一个简短标题（不超过 15 字）\n\n"
+            "请严格按以下 JSON 格式输出：\n"
+            '{"title":"卷标题","summary":"卷级摘要（400-800字，包含角色名和关键细节）","key_events":["事件1","事件2","事件3"]}'
+        )
+
+    @staticmethod
+    def build_volume_summary_user_prompt(
+        start_chapter: int, end_chapter: int, chapters_text: str
+    ) -> str:
+        """卷级摘要的 User Prompt。"""
+        return f"以下是第 {start_chapter} 章到第 {end_chapter} 章的剧情摘要：\n\n{chapters_text}"
+
+    @staticmethod
+    def build_novel_summary_system_prompt() -> str:
+        """全书摘要的 System Prompt。"""
+        return (
+            "你是一位资深小说编辑。你的任务是基于各卷摘要，生成全书核心主线摘要。\n"
+            "要求：用 200-400 字概括整本书的核心主线、主题和走向，包含主角名和关键转折。\n\n"
+            "请严格按以下 JSON 格式输出：\n"
+            '{"summary":"全书核心主线摘要（200-400字，包含主角名和关键转折）"}'
+        )
+
+    @staticmethod
+    def build_novel_summary_user_prompt(
+        title: str,
+        genre: str,
+        total_chapters: int,
+        volumes_text: str,
+        world_description: str = "",
+    ) -> str:
+        """全书摘要的 User Prompt。"""
+        user_prompt = (
+            f"书名：{title}\n类型：{genre}\n当前进度：{total_chapters} 章\n\n"
+            f"各卷摘要：\n{volumes_text}"
+        )
+        if world_description:
+            user_prompt += f"\n\n世界观概述：{world_description[:500]}"
+        return user_prompt
 
         return "\n\n".join(blocks)

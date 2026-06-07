@@ -328,7 +328,7 @@ async def generate_chapter_from_outline_stream(
     workspace, novel_title = ctx
     char_names = [c.name for c in req.characters] if req.characters else []
     outline_text = " ".join(it.description for it in req.chapter_outline.items) if req.chapter_outline else ""
-    char_ctx, fs_ctx, smart_ctx = load_registry_context(
+    char_ctx, fs_ctx, smart_ctx, story_ctx, rel_ctx = load_registry_context(
         workspace, novel_title, req.chapter_number,
         character_names=char_names,
         chapter_outline_text=outline_text,
@@ -354,6 +354,8 @@ async def generate_chapter_from_outline_stream(
         character_states_context=char_ctx,
         foreshadowing_context=fs_ctx,
         smart_context=smart_ctx,
+        story_context=story_ctx,
+        relationship_context=rel_ctx,
     )
 
     async def event_stream():
@@ -382,7 +384,7 @@ async def generate_chapter_from_outline(
         workspace, novel_title = ctx
         char_names = [c.name for c in req.characters] if req.characters else []
         outline_text = " ".join(it.description for it in req.chapter_outline.items) if req.chapter_outline else ""
-        char_ctx, fs_ctx, smart_ctx = load_registry_context(
+        char_ctx, fs_ctx, smart_ctx, story_ctx, rel_ctx = load_registry_context(
             workspace, novel_title, req.chapter_number,
             character_names=char_names,
             chapter_outline_text=outline_text,
@@ -408,6 +410,7 @@ async def generate_chapter_from_outline(
             character_states_context=char_ctx,
             foreshadowing_context=fs_ctx,
             smart_context=smart_ctx,
+            story_context=story_ctx,
         )
     except GenerationServiceError as exc:
         logger.exception("章节扩写失败")
@@ -456,7 +459,7 @@ async def generate_chapter_stream(
     # 加载注册表上下文（如果 headers 存在）
     workspace, novel_title = ctx
     char_names = [c.name for c in req.characters] if req.characters else []
-    char_ctx, fs_ctx, smart_ctx = load_registry_context(
+    char_ctx, fs_ctx, smart_ctx, story_ctx, rel_ctx = load_registry_context(
         workspace, novel_title, req.chapter_number,
         character_names=char_names,
         timeline=req.timeline,
@@ -480,6 +483,8 @@ async def generate_chapter_stream(
         character_states_context=char_ctx,
         foreshadowing_context=fs_ctx,
         smart_context=smart_ctx,
+        story_context=story_ctx,
+        relationship_context=rel_ctx,
     )
 
     async def event_stream():
@@ -540,7 +545,7 @@ async def generate_chapter(
         # 加载注册表上下文（如果 headers 存在）
         workspace, novel_title = ctx
         char_names = [c.name for c in req.characters] if req.characters else []
-        char_ctx, fs_ctx, smart_ctx = load_registry_context(
+        char_ctx, fs_ctx, smart_ctx, story_ctx, rel_ctx = load_registry_context(
             workspace, novel_title, req.chapter_number,
             character_names=char_names,
             timeline=req.timeline,
@@ -564,6 +569,7 @@ async def generate_chapter(
             character_states_context=char_ctx,
             foreshadowing_context=fs_ctx,
             smart_context=smart_ctx,
+            story_context=story_ctx,
         )
     except GenerationServiceError as exc:
         logger.exception("章节生成失败")

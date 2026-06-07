@@ -94,7 +94,7 @@ class ConsistencyValidator:
         user_prompt = "\n\n".join(context_parts)
 
         try:
-            raw = await self._llm.generate(
+            raw, _usage = await self._llm.generate(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             )

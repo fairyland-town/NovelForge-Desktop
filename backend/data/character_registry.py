@@ -227,6 +227,27 @@ class CharacterRegistry:
                 lines.append(f"...（还有 {len(states) - lines.index(block)} 个角色未显示）")
                 break
 
+        # ── 角色硬约束（违反即为严重BUG） ──
+        lines.append("")
+        lines.append("【角色硬约束 — 违反即为严重BUG】")
+        for s in states:
+            constraints = []
+            if s.location:
+                constraints.append(f"当前位置={s.location}，不可出现在其他地点（除非有合理的场景转换描写）")
+            if s.current_level:
+                constraints.append(f"当前实力={s.current_level}，不可使用超出此等级的能力")
+            if s.status and s.status != "alive":
+                constraints.append(f"状态={s.status}，不可正常出场（除非有合理的剧情安排）")
+            # 关系约束：敌对关系不可突变友好，友好关系不可无敌意
+            for entity, relation in list(s.relationships.items())[:3]:
+                relation_lower = relation.lower()
+                if any(kw in relation_lower for kw in ["敌", "仇", "恨", "背叛", "抛弃", "威胁", "对手", "竞争"]):
+                    constraints.append(f"与{entity}关系={relation}，不可突然信任或友好")
+                elif any(kw in relation_lower for kw in ["爱", "信任", "忠诚", "盟友", "伙伴", "师徒"]):
+                    constraints.append(f"与{entity}关系={relation}，不可无敌意或背叛")
+            if constraints:
+                lines.append(f"  ◆ {s.name}：" + "；".join(constraints))
+
         return "\n".join(lines)
 
 

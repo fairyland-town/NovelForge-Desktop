@@ -6,6 +6,7 @@ import {
   RotateCcw, Sun, Moon,
   Plus, ChevronDown, Trash2, Check, Pencil,
   Eye,
+  SearchCode,
 } from 'lucide-react'
 import { useGenerationStore } from '../stores/generationStore'
 import { useTheme } from '../lib/useTheme'
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { to: '/overview', label: '概览', icon: LayoutDashboard },
   { to: '/workbench', label: '创作台', icon: PenTool },
   { to: '/foreshadowing', label: '伏笔管理', icon: Eye },
+  { to: '/analyze', label: '拆文分析', icon: SearchCode },
   { to: '/library', label: '小说库', icon: BookOpen },
   { to: '/settings', label: '本地设置', icon: Settings },
 ]

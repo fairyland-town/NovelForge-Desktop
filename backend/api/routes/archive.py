@@ -724,10 +724,21 @@ async def _run_consistency_check(
 
 @router.delete("/chapter/{chapter_number}")
 async def delete_chapter(chapter_number: int, ctx: tuple = Depends(get_novel_context)) -> dict:
-    """删除单章正文。"""
+    """删除单章正文，并清理关联的伏笔数据。"""
     workspace, novel_title = ctx
     try:
         draft_manager.delete_chapter(chapter_number, workspace, novel_title)
+
+        # 清理关联的伏笔数据
+        try:
+            from services.foreshadowing_service import get_foreshadowing_service
+            fs_service = get_foreshadowing_service(workspace, novel_title)
+            deleted_count = fs_service.delete_by_chapter(chapter_number)
+            if deleted_count > 0:
+                logger.info("删除章节 %d 时清理了 %d 条伏笔", chapter_number, deleted_count)
+        except Exception as fs_exc:
+            logger.warning("清理伏笔失败（不影响主流程）: %s", fs_exc)
+
         return {"ok": True}
     except Exception as exc:
         logger.exception("删除章节失败: 第%d章", chapter_number)

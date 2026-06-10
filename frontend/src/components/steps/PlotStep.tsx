@@ -237,6 +237,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
      key_characters: arcData.key_characters,
      resolution: arcData.resolution,
      phases: arcData.phases || [],
+     emotional_arc: arcData.emotional_arc || '',
     }
     startCh += arcData.planned_chapters
     return arc

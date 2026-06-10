@@ -99,20 +99,55 @@ def load_registry_context(
     character_names: list[str] | None = None,
     chapter_outline_text: str = "",
     timeline: list | None = None,
+    chapter_outline: object | None = None,
+    world_setting: object | None = None,
+    characters: list | None = None,
+    plot: object | None = None,
 ) -> tuple[str, str, str, str, str]:
     """加载角色状态、伏笔清单、智能上下文、故事状态、人物关系。
+
+    使用 ContextBuilder 统一构建，按需加载：
+    - 角色：细纲角色 ∪ 最近活跃角色
+    - 伏笔：相关性评分 + Top 5
+    - 时间线：最近3章 + 关键事件
 
     Returns:
         (character_states_context, foreshadowing_context, smart_context, story_context, relationship_context)
     """
+    if not workspace or not novel_title:
+        return "", "", "", "", ""
+
+    # 如果传入了 chapter_outline 和 plot，使用 ContextBuilder
+    if chapter_outline is not None and plot is not None:
+        try:
+            from services.context_builder import get_context_builder
+            builder = get_context_builder()
+            context = builder.build_chapter_context(
+                chapter_outline=chapter_outline,
+                chapter_number=chapter_number,
+                timeline=timeline or [],
+                world_setting=world_setting,
+                characters=characters or [],
+                plot=plot,
+                workspace=workspace,
+                novel_title=novel_title,
+            )
+            return (
+                context["character_states_context"],
+                context["foreshadowing_context"],
+                "",  # smart_context 由 ContextBuilder 内部处理
+                context["story_context"],
+                context["relationship_context"],
+            )
+        except Exception as exc:
+            logger.warning("ContextBuilder 失败，降级到原有逻辑: %s", exc)
+
+    # 降级：原有逻辑
     char_ctx = ""
     foreshadow_ctx = ""
     smart_ctx = ""
     story_ctx = ""
     rel_ctx = ""
-
-    if not workspace or not novel_title:
-        return char_ctx, foreshadow_ctx, smart_ctx, story_ctx, rel_ctx
 
     try:
         from data.character_registry import get_character_registry

@@ -76,6 +76,7 @@ export default function ArcContinuationPage() {
    key_characters: aiResult?.key_characters || [],
    resolution: aiResult?.resolution || '',
    phases: aiResult?.phases || [],
+   emotional_arc: aiResult?.emotional_arc || '',
   }
   addArc(newArc)
   navigate('/workbench')

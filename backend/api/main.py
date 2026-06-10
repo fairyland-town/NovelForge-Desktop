@@ -14,7 +14,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api.routes.analysis import router as analysis_library_router
 from api.routes.archive import router as archive_router
+from api.routes.analyze import router as analyze_router
 from api.routes.config import router as config_router
 from api.routes.data_transfer import router as data_transfer_router
 from api.routes.generation import router as generation_router
@@ -53,7 +55,9 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     )
 
 
+app.include_router(analysis_library_router)
 app.include_router(archive_router)
+app.include_router(analyze_router)
 app.include_router(config_router)
 app.include_router(data_transfer_router)
 app.include_router(generation_router)

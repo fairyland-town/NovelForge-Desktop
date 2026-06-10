@@ -146,6 +146,24 @@ class ForeshadowingService:
             return True
         return False
 
+    def delete_by_chapter(self, chapter_number: int) -> int:
+        """删除与指定章节关联的所有伏笔（planted_chapter 或 resolved_chapter 匹配）。
+
+        Returns:
+            删除的伏笔数量。
+        """
+        to_delete = [
+            fs_id for fs_id, item in self._items.items()
+            if item.get("planted_chapter") == chapter_number
+            or item.get("resolved_chapter") == chapter_number
+        ]
+        for fs_id in to_delete:
+            del self._items[fs_id]
+        if to_delete:
+            self.save()
+            logger.info("删除章节 %d 时清理了 %d 条伏笔", chapter_number, len(to_delete))
+        return len(to_delete)
+
     def resolve(self, fs_id: str, chapter_number: int) -> dict | None:
         """标记伏笔为已回收。"""
         return self.update(fs_id, {
@@ -560,25 +578,13 @@ class ForeshadowingService:
 
     @staticmethod
     def _parse_json(raw: str, label: str = "") -> dict:
-        """安全解析 LLM 返回的 JSON。"""
-        import re
-        cleaned = raw.strip()
-        m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", cleaned, re.DOTALL)
-        if m:
-            cleaned = m.group(1).strip()
+        """安全解析 LLM 返回的 JSON（委托给共享工具模块）。"""
+        from utils.json_extractor import parse_llm_json
         try:
-            result = json.loads(cleaned)
-            logger.info("%s JSON 解析成功, keys=%s", label, list(result.keys()))
-            return result
-        except json.JSONDecodeError:
-            pass
-        try:
-            fixed = cleaned.replace("'", '"')
-            fixed = re.sub(r",(\s*[}\]])", r"\1", fixed)
-            result = json.loads(fixed)
-            logger.info("%s JSON 修复后解析成功, keys=%s", label, list(result.keys()))
-            return result
-        except json.JSONDecodeError:
+            result = parse_llm_json(raw, label)
+            logger.info("%s JSON 解析成功, keys=%s", label, list(result.keys()) if isinstance(result, dict) else "list")
+            return result if isinstance(result, dict) else {}
+        except ValueError:
             logger.warning("%s JSON 解析失败, 原始内容前200字: %s", label, raw[:200])
             return {}
 

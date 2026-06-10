@@ -173,4 +173,4 @@ npx skills@latest add mattpocock/skills
 读取 MATT-POCOCK-SKILLS-GUIDE.md，然后教我怎么用这些 skill
 ```
 
-AI 会读取本文件并指导你使用。
+AI 会读取这个文件并指导你使用。

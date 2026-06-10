@@ -33,6 +33,7 @@ export interface Character {
   faction: string | null
   status: string
   first_appearance_chapter: number | null
+  first_appearance_reason: string | null
   version: number
   created_at: string
   updated_at: string
@@ -68,6 +69,7 @@ export interface StoryArc {
   key_characters: string[]
   resolution: string
   phases: ArcPhase[]
+  emotional_arc: string
   is_last_arc?: boolean
 }
 

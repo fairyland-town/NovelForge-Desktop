@@ -287,6 +287,7 @@ function ChapterCard({ chapter }: { chapter: Chapter }) {
       await deleteChapterApi(chapter.chapter_number)
       useGenerationStore.getState().removeChapter(chapter.chapter_number)
       useGenerationStore.getState().removeTimelineEntry(chapter.chapter_number)
+      useGenerationStore.getState().removeForeshadowingByChapter(chapter.chapter_number)
     } catch (err) {
       console.error('删除章节失败:', err)
       alert('删除失败，请重试')

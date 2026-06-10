@@ -281,20 +281,11 @@ class ChapterReviewer:
 
     @staticmethod
     def _parse_json(raw: str) -> dict:
-        """安全解析 LLM 返回的 JSON。"""
-        cleaned = raw.strip()
-        m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", cleaned, re.DOTALL)
-        if m:
-            cleaned = m.group(1).strip()
+        """安全解析 LLM 返回的 JSON（委托给共享工具模块）。"""
+        from utils.json_extractor import parse_llm_json
         try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            pass
-        try:
-            fixed = cleaned.replace("'", '"')
-            fixed = re.sub(r",(\s*[}\]])", r"\1", fixed)
-            return json.loads(fixed)
-        except json.JSONDecodeError:
+            return parse_llm_json(raw, "chapter_review")
+        except ValueError:
             logger.warning("章节审核 JSON 解析失败: %s", raw[:200])
             return {}
 

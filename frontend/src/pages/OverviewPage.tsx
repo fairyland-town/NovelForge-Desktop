@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { useGenerationStore } from '../stores/generationStore'
 import { PenTool, BookOpen, Users, ScrollText, FileText, ArrowRight } from 'lucide-react'
+import RhythmCurve from '../components/RhythmCurve'
 
 const cardCls = 'bg-white dark:bg-[#2C2C2E] rounded-2xl border border-black/[0.12] dark:border-white/[0.06] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_4px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.2)]'
 
@@ -22,6 +23,7 @@ export default function OverviewPage() {
   const characters = useGenerationStore((s) => s.characters)
   const plot = useGenerationStore((s) => s.plot)
   const chapters = useGenerationStore((s) => s.chapters)
+  const timeline = useGenerationStore((s) => s.timeline)
   const setStep = useGenerationStore((s) => s.setStep)
   const setNavigatedBack = useGenerationStore((s) => s.setNavigatedBack)
 
@@ -66,6 +68,18 @@ export default function OverviewPage() {
           </div>
         ))}
       </div>
+
+      {timeline.length > 0 && (
+        <div className={cardCls}>
+          <div className="px-6 pt-5 pb-3">
+            <h3 className="text-[#1D1D1F] dark:text-white font-semibold text-sm">节奏曲线</h3>
+            <p className="text-[10px] text-[#86868B] dark:text-[#98989D] mt-0.5">全书张力走势 · 1=日常 5=高潮</p>
+          </div>
+          <div className="px-6 pb-5">
+            <RhythmCurve timeline={timeline} />
+          </div>
+        </div>
+      )}
 
       <div className={cardCls}>
         <div className="px-6 pt-5 pb-3"><h3 className="text-[#1D1D1F] dark:text-white font-semibold text-sm">创作流程</h3></div>

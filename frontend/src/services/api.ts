@@ -132,11 +132,19 @@ export function generateWorld(prompt: string, styleHint = '', styleProfile?: Sty
 
 /* ── 角色 ───────────────────────────────────── */
 
-export function generateCharacter(worldSetting: WorldSetting, characterHint: string, styleProfile?: StyleProfile) {
+export function generateCharacter(
+  worldSetting: WorldSetting,
+  characterHint: string,
+  styleProfile?: StyleProfile,
+  plotOutline?: PlotOutline | null,
+  existingCharacters?: Character[],
+) {
   return post<Character>(`${BASE}/character`, {
     world_setting: worldSetting,
     character_hint: characterHint,
     style_profile: styleProfile ?? null,
+    plot_outline: plotOutline ?? null,
+    existing_characters: existingCharacters ?? [],
   })
 }
 
@@ -146,11 +154,15 @@ export function generateBatchCharacters(
   worldSetting: WorldSetting,
   names: string[],
   styleProfile?: StyleProfile,
+  plotOutline?: PlotOutline | null,
+  existingCharacters?: Character[],
 ) {
   return post<Character[]>(`${BASE}/characters/batch`, {
     world_setting: worldSetting,
     names,
     style_profile: styleProfile ?? null,
+    plot_outline: plotOutline ?? null,
+    existing_characters: existingCharacters ?? [],
   })
 }
 
@@ -160,11 +172,15 @@ export function generateExtraCharacter(
   worldSetting: WorldSetting,
   characterHint: string,
   styleProfile?: StyleProfile,
+  plotOutline?: PlotOutline | null,
+  existingCharacters?: Character[],
 ) {
   return post<Character>(`${BASE}/character/extra`, {
     world_setting: worldSetting,
     character_hint: characterHint,
     style_profile: styleProfile ?? null,
+    plot_outline: plotOutline ?? null,
+    existing_characters: existingCharacters ?? [],
   })
 }
 
@@ -216,6 +232,7 @@ export interface ArcsForVolumeResponse {
     core_conflict: string
     key_characters: string[]
     resolution: string
+    emotional_arc: string
     foreshadowing_to_resolve: string[]
     foreshadowing_to_plant: string[]
     phases: {
@@ -1485,4 +1502,117 @@ export async function preseedRegistries(
     characters,
     plot,
   })
+}
+
+/* ── 拆文分析 ──────────────────────────────── */
+
+export async function analyzeText(text: string, sourceTitle: string = '') {
+  return post<{ [k: string]: unknown }>(`${API_BASE}/api/analyze`, {
+    text,
+    source_title: sourceTitle,
+    workspace: getWorkspaceId(),
+    novel_title: getNovelTitle(),
+  })
+}
+
+/* ── 拆文分析库 ────────────────────────────── */
+
+export interface AnalysisReportSummary {
+  id: string
+  source_title: string
+  selected: boolean
+  created_at: string
+  summary: string
+  genre_tags: string[]
+}
+
+/** 整本书分析：切分章节 → 逐章摘要 → 深度拆解 → 汇总报告。 */
+export async function analyzeBook(text: string, sourceTitle: string = '', maxChapters: number = 50) {
+  return post<Record<string, unknown>>(`${API_BASE}/api/analyze/book`, {
+    text,
+    source_title: sourceTitle,
+    max_chapters: maxChapters,
+    workspace: getWorkspaceId(),
+    novel_title: getNovelTitle(),
+  })
+}
+
+/** 保存拆文分析报告到分析库。 */
+export async function saveAnalysisReport(sourceTitle: string, report: Record<string, unknown>) {
+  return post<{ id: string }>(`${API_BASE}/api/analysis/save`, {
+    source_title: sourceTitle,
+    report,
+  })
+}
+
+/** 获取分析库中所有报告（精简列表）。 */
+export async function listAnalysisReports(): Promise<{ reports: AnalysisReportSummary[] }> {
+  const r = await fetch(`${API_BASE}/api/analysis/list`, {
+    headers: {
+      'X-Workspace-ID': getWorkspaceId(),
+      'X-Novel-Title': getNovelTitle(),
+    },
+  })
+  if (!r.ok) throw new Error('获取分析库失败')
+  return r.json()
+}
+
+/** 设置报告的选中/取消选中状态。 */
+export async function setAnalysisReportSelected(reportId: string, selected: boolean) {
+  return patch<{ message: string }>(`${API_BASE}/api/analysis/${reportId}/select`, { selected })
+}
+
+/** 删除一条分析报告。 */
+export async function deleteAnalysisReport(reportId: string): Promise<{ message: string }> {
+  const r = await fetch(`${API_BASE}/api/analysis/${reportId}`, {
+    method: 'DELETE',
+    headers: {
+      'X-Workspace-ID': getWorkspaceId(),
+      'X-Novel-Title': getNovelTitle(),
+    },
+  })
+  if (!r.ok) throw new Error('删除失败')
+  return r.json()
+}
+
+// ── 市场风向数据 ──────────────────────────────────────────
+
+/** 获取本地缓存的番茄市场数据。 */
+export async function fetchMarketTrends(): Promise<{ cached: boolean; data: unknown | null }> {
+  const r = await fetch(`${BASE}/market-trends`, {
+    headers: {
+      'X-Workspace-ID': getWorkspaceId(),
+    },
+  })
+  if (!r.ok) throw new Error('获取市场数据失败')
+  return r.json()
+}
+
+/** 从番茄 API 拉取最新市场数据并缓存。 */
+export async function refreshMarketTrends(): Promise<{ ok: boolean; data: unknown }> {
+  const r = await fetch(`${BASE}/market-trends/refresh`, {
+    method: 'POST',
+    headers: {
+      'X-Workspace-ID': getWorkspaceId(),
+    },
+  })
+  if (!r.ok) throw new Error('刷新市场数据失败')
+  return r.json()
+}
+
+/** 根据番茄热门趋势生成小说创意。 */
+export async function generateMarketTrendIdea(
+  templateId: string,
+  keywords: string[],
+): Promise<{ ok: boolean; idea: { name: string; emoji: string; description: string; targetPresetId: string; world_description: string } }> {
+  const r = await fetch(`${BASE}/market-trends/generate-idea`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Workspace-ID': getWorkspaceId(),
+    },
+    body: JSON.stringify({ template_id: templateId, keywords }),
+  })
+  if (!r.ok) throw new Error('生成创意失败')
+  return r.json()
 }

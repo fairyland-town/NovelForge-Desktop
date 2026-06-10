@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from api.deps import get_novel_context, get_optional_novel_context, load_registry_context
+from api.deps import get_novel_context, get_optional_novel_context, get_workspace, load_registry_context
 from services.generation_service import GenerationService, GenerationServiceError
+from services.market_trends import (
+    fetch_fanqie_trends, save_trends, load_trends,
+    build_trends_prompt_context, build_idea_generation_prompt,
+)
+from data.storage_config import get_storage_root
 
 from shared.schemas import (
     ArcSummary,
@@ -32,6 +38,20 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/generate", tags=["generation"])
 _service = GenerationService()
+
+
+def _inject_market_context(workspace: str) -> None:
+    """从本地缓存加载市场数据并注入到生成服务。"""
+    try:
+        workspace_path = str(get_storage_root() / workspace)
+        data = load_trends(workspace_path)
+        if data:
+            ctx = build_trends_prompt_context(data)
+            _service.set_market_context(ctx)
+        else:
+            _service.set_market_context("")
+    except Exception:
+        _service.set_market_context("")
 
 
 class GenerateWorldRequest(BaseModel):
@@ -68,6 +88,8 @@ class GenerateCharacterRequest(BaseModel):
     female_lead_name: str | None = Field(
         default=None, max_length=50, description="【导演模式】女主自定义名字"
     )
+    plot_outline: PlotOutline | None = Field(default=None, description="情节大纲（存在时 AI 推断出场章节）")
+    existing_characters: list[Character] = Field(default_factory=list, description="已有角色列表（用于出场分布参考）")
 
 
 @router.post("/character", response_model=Character)
@@ -80,6 +102,8 @@ async def generate_character(req: GenerateCharacterRequest) -> Character:
             style_profile=req.style_profile,
             male_lead_name=req.male_lead_name,
             female_lead_name=req.female_lead_name,
+            plot_outline=req.plot_outline,
+            existing_characters=req.existing_characters,
         )
     except GenerationServiceError as exc:
         logger.exception("角色生成失败")
@@ -100,6 +124,8 @@ class GenerateBatchCharactersRequest(BaseModel):
         default_factory=list,
         description="用户指定的角色名数组（男主/女主等），空则自动生成",
     )
+    plot_outline: PlotOutline | None = Field(default=None, description="情节大纲（存在时 AI 推断出场章节）")
+    existing_characters: list[Character] = Field(default_factory=list, description="已有角色列表（用于出场分布参考）")
 
 
 @router.post("/characters/batch", response_model=list[Character])
@@ -114,6 +140,8 @@ async def generate_characters_batch(req: GenerateBatchCharactersRequest) -> list
             world_setting=req.world_setting,
             style_profile=req.style_profile,
             names=req.names,
+            plot_outline=req.plot_outline,
+            existing_characters=req.existing_characters,
         )
     except GenerationServiceError as exc:
         logger.exception("批量角色生成失败")
@@ -126,6 +154,8 @@ class GenerateExtraCharacterRequest(BaseModel):
     world_setting: WorldSetting = Field(..., description="前置世界观")
     character_hint: str = Field(..., min_length=1, description="用户对角色的描述")
     style_profile: StyleProfile | None = Field(default=None, description="爆款风格配置")
+    plot_outline: PlotOutline | None = Field(default=None, description="情节大纲（存在时 AI 推断出场章节）")
+    existing_characters: list[Character] = Field(default_factory=list, description="已有角色列表（用于出场分布参考）")
 
 
 @router.post("/character/extra", response_model=Character)
@@ -136,6 +166,8 @@ async def generate_extra_character(req: GenerateExtraCharacterRequest) -> Charac
             world_setting=req.world_setting,
             character_hint=req.character_hint,
             style_profile=req.style_profile,
+            plot_outline=req.plot_outline,
+            existing_characters=req.existing_characters,
         )
     except GenerationServiceError as exc:
         logger.exception("配角生成失败")
@@ -333,7 +365,12 @@ async def generate_chapter_from_outline_stream(
         character_names=char_names,
         chapter_outline_text=outline_text,
         timeline=req.timeline,
+        chapter_outline=req.chapter_outline,
+        world_setting=req.world_setting,
+        characters=req.characters,
+        plot=req.plot_outline,
     )
+    _inject_market_context(workspace)
 
     stream = _service.generate_chapter_from_outline_stream(
         world_setting=req.world_setting,
@@ -389,7 +426,12 @@ async def generate_chapter_from_outline(
             character_names=char_names,
             chapter_outline_text=outline_text,
             timeline=req.timeline,
+            chapter_outline=req.chapter_outline,
+            world_setting=req.world_setting,
+            characters=req.characters,
+            plot=req.plot_outline,
         )
+        _inject_market_context(workspace)
 
         return await _service.generate_chapter_from_outline(
             world_setting=req.world_setting,
@@ -463,7 +505,22 @@ async def generate_chapter_stream(
         workspace, novel_title, req.chapter_number,
         character_names=char_names,
         timeline=req.timeline,
+        chapter_outline=None,  # 此端点无细纲
+        world_setting=req.world_setting,
+        characters=req.characters,
+        plot=req.plot_outline,
     )
+    _inject_market_context(workspace)
+
+    # 加载风格参考（来自拆文分析库）
+    style_refs = ""
+    if workspace and novel_title:
+        try:
+            from data.analysis_library import get_analysis_library
+            library = get_analysis_library(workspace, novel_title)
+            style_refs = library.build_style_references()
+        except Exception as exc:
+            logger.debug("加载风格参考失败: %s", exc)
 
     stream = _service.generate_chapter_stream(
         world_setting=req.world_setting,
@@ -485,6 +542,7 @@ async def generate_chapter_stream(
         smart_context=smart_ctx,
         story_context=story_ctx,
         relationship_context=rel_ctx,
+        style_references=style_refs,
     )
 
     async def event_stream():
@@ -549,7 +607,12 @@ async def generate_chapter(
             workspace, novel_title, req.chapter_number,
             character_names=char_names,
             timeline=req.timeline,
+            chapter_outline=None,  # 此端点无细纲
+            world_setting=req.world_setting,
+            characters=req.characters,
+            plot=req.plot_outline,
         )
+        _inject_market_context(workspace)
 
         return await _service.generate_chapter(
             world_setting=req.world_setting,
@@ -1311,3 +1374,85 @@ async def review_chapter_with_foreshadowing(
     except GenerationServiceError as exc:
         logger.exception("章节审核失败")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ── 市场风向数据 ──────────────────────────────────────────
+
+@router.get("/market-trends")
+async def get_market_trends(workspace: str = Depends(get_workspace)) -> dict:
+    """获取本地缓存的番茄市场数据。"""
+    try:
+        workspace_path = str(get_storage_root() / workspace)
+        data = load_trends(workspace_path)
+        if data is None:
+            return {"cached": False, "data": None}
+        return {"cached": True, "data": data}
+    except Exception as exc:
+        logger.exception("获取市场数据失败")
+        return {"cached": False, "data": None}
+
+
+@router.post("/market-trends/refresh")
+async def refresh_market_trends(workspace: str = Depends(get_workspace)) -> dict:
+    """从番茄 API 拉取最新市场数据并缓存到本地。"""
+    try:
+        data = fetch_fanqie_trends()
+    except Exception as exc:
+        logger.exception("拉取番茄数据失败")
+        raise HTTPException(status_code=502, detail=f"拉取失败: {exc}") from exc
+
+    try:
+        workspace_path = str(get_storage_root() / workspace)
+        os.makedirs(workspace_path, exist_ok=True)
+        save_trends(data, workspace_path)
+    except Exception as exc:
+        logger.exception("保存市场数据失败")
+        raise HTTPException(status_code=500, detail=f"保存失败: {exc}") from exc
+
+    return {"ok": True, "data": data}
+
+
+class MarketTrendIdeaRequest(BaseModel):
+    """番茄风向标创意生成请求体。"""
+    template_id: str = Field(..., description="选中的风格模板ID")
+    keywords: list[str] = Field(default_factory=list, description="选中的题材关键词")
+
+
+@router.post("/market-trends/generate-idea")
+async def generate_market_trend_idea(
+    req: MarketTrendIdeaRequest,
+    workspace: str = Depends(get_workspace),
+) -> dict:
+    """根据番茄热门趋势生成小说创意。"""
+    workspace_path = str(get_storage_root() / workspace)
+    data = load_trends(workspace_path)
+    if not data:
+        raise HTTPException(status_code=400, detail="请先抓取市场数据")
+
+    prompt = build_idea_generation_prompt(req.template_id, req.keywords, data)
+
+    try:
+        from engine.llm_client import LLMClient
+        llm = LLMClient()
+        response_text, _ = await llm.generate(
+            prompt=prompt,
+            system_prompt="你是一位顶级网文策划编辑，擅长洞察市场趋势并设计爆款小说创意。请严格输出JSON。重要：世界观描述中严禁使用任何人名，只能用主角/反派/女主等通用称呼。",
+        )
+        # 清洗可能的 markdown 代码块标记
+        cleaned = response_text.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        idea = json.loads(cleaned)
+        # 后处理：去掉世界观中可能漏掉的人名
+        if "world_description" in idea:
+            import re
+            wd = idea["world_description"]
+            # 替换"主角XXX" → "主角"（XXX是2-4个中文字符的人名）
+            wd = re.sub(r'(?<!\w)主角[一-鿿]{1,4}(?=[原是本为却在却从])', '主角', wd)
+            # 替换"名叫XXX" → 删除
+            wd = re.sub(r'名叫[一-鿿]{1,4}', '', wd)
+            idea["world_description"] = wd
+        return {"ok": True, "idea": idea}
+    except Exception as exc:
+        logger.exception("创意生成失败")
+        raise HTTPException(status_code=500, detail=f"生成失败: {exc}") from exc

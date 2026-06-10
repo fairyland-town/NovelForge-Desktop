@@ -22,6 +22,7 @@ from shared.schemas import (
     Character,
     Foreshadowing,
     PlotOutline,
+    QuickArc,
     ReviewDimension,
     ReviewResult,
     StoryArc,
@@ -62,95 +63,9 @@ def _truncate_chapter(content: str) -> str:
 
 
 def _extract_json(raw: str) -> str:
-    """从 LLM 输出中提取纯 JSON 字符串（去掉 Markdown 代码块包裹等干扰）。
-
-    支持提取：
-    - Markdown 代码块包裹的 JSON（```json ... ```）
-    - 顶层 JSON 数组 [...]
-    - 顶层 JSON 对象 {...}
-
-    【重要】使用 json.JSONDecoder.raw_decode 精准提取第一个
-    完整的 JSON 对象/数组，避免贪婪匹配导致的 "Extra data" 错误。
-    """
-    import json as _json_mod
-
-    # 第 1 步：尝试匹配 ```json ... ``` 代码块
-    m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", raw, re.DOTALL)
-    if m:
-        candidate = m.group(1).strip()
-        # 验证是否为有效 JSON
-        try:
-            _json_mod.loads(candidate)
-            return candidate
-        except _json_mod.JSONDecodeError:
-            pass  # 可能是块内包含非 JSON 内容，继续尝试
-        # 尝试 raw_decode 提取第一个有效 JSON
-        try:
-            decoder = _json_mod.JSONDecoder()
-            obj, pos = decoder.raw_decode(candidate)
-            return candidate[:pos]
-        except (_json_mod.JSONDecodeError, Exception):
-            # 降级：用正则提取候选文本中的 JSON
-            m2 = re.search(r"(\{.*\}|\[.*\])", candidate, re.DOTALL)
-            if m2:
-                candidate = m2.group(1)
-                try:
-                    decoder = _json_mod.JSONDecoder()
-                    obj, pos = decoder.raw_decode(candidate)
-                    return candidate[:pos]
-                except (_json_mod.JSONDecodeError, Exception):
-                    pass
-
-    # 第 2 步：判断 { 和 [ 哪个先出现，优先尝试匹配外层结构
-    # 修复：当 LLM 返回 JSON 数组（批量角色）时，对象优先会错误地只提取
-    # 数组中的第一个对象，导致角色丢失。通过比较 { 和 [ 的位置来确定外层结构。
-    obj_start = raw.find("{")
-    arr_start = raw.find("[")
-
-    if arr_start >= 0 and (obj_start < 0 or arr_start < obj_start):
-        # [ 出现在 { 之前 → 外层是数组 → 优先尝试解析数组
-        try:
-            decoder = _json_mod.JSONDecoder()
-            obj, pos = decoder.raw_decode(raw, arr_start)
-            return raw[arr_start : arr_start + pos]
-        except (_json_mod.JSONDecodeError, Exception):
-            pass
-        # 数组解析失败，降级尝试对象
-        if obj_start >= 0:
-            try:
-                decoder = _json_mod.JSONDecoder()
-                obj, pos = decoder.raw_decode(raw, obj_start)
-                return raw[obj_start : obj_start + pos]
-            except (_json_mod.JSONDecodeError, Exception):
-                pass
-    elif obj_start >= 0:
-        # { 出现在 [ 之前或无 [ → 外层是对象 → 优先尝试解析对象
-        try:
-            decoder = _json_mod.JSONDecoder()
-            obj, pos = decoder.raw_decode(raw, obj_start)
-            return raw[obj_start : obj_start + pos]
-        except (_json_mod.JSONDecodeError, Exception):
-            pass
-        # 对象解析失败，降级尝试数组
-        if arr_start >= 0:
-            try:
-                decoder = _json_mod.JSONDecoder()
-                obj, pos = decoder.raw_decode(raw, arr_start)
-                return raw[arr_start : arr_start + pos]
-            except (_json_mod.JSONDecodeError, Exception):
-                pass
-
-    # 第 4 步：兜底 — 用正则贪婪匹配（旧逻辑，作为最后手段）
-    m = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", raw, re.DOTALL)
-    if m:
-        return m.group(1).strip()
-    m = re.search(r"\[.*\]", raw, re.DOTALL)
-    if m:
-        return m.group(0).strip()
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if m:
-        return m.group(0).strip()
-    return raw.strip()
+    """从 LLM 输出中提取纯 JSON 字符串（委托给共享工具模块）。"""
+    from utils.json_extractor import extract_json_raw
+    return extract_json_raw(raw)  # 保留此别名，内部大量调用
 
 
 class GenerationServiceError(Exception):
@@ -174,6 +89,12 @@ class GenerationService:
         self._cached_chars_ctx: str | None = None
         self._cached_world_hash: str | None = None
         self._cached_chars_hash: str | None = None
+        # ── 市场风向数据（从 API 路由注入）──
+        self._market_context: str = ""
+
+    def set_market_context(self, context: str) -> None:
+        """设置市场风向上下文（由 API 路由在调用前注入）。"""
+        self._market_context = context
 
     def get_world_context(self, world_setting: WorldSetting | None, budget: TokenBudget | None = None, max_len: int = 800) -> str:
         """带缓存的世界观上下文构建。数据未变时直接返回缓存。world_setting 为 None 时返回空字符串。"""
@@ -295,11 +216,14 @@ class GenerationService:
         style_profile: StyleProfile | None = None,
         male_lead_name: str | None = None,
         female_lead_name: str | None = None,
+        plot_outline: PlotOutline | None = None,
+        existing_characters: list[Character] | None = None,
     ) -> Character:
         """基于世界观生成角色设定。
 
         支持【导演模式】主角定制：
         - male_lead_name / female_lead_name 传递到 System Prompt 强制约束。
+        - 当 plot_outline 存在时，AI 会同时推断 first_appearance_chapter。
         """
         world_context = self.get_world_context(world_setting)
         system_prompt = self._pm.build_character_system_prompt(
@@ -307,7 +231,11 @@ class GenerationService:
             male_lead_name=male_lead_name,
             female_lead_name=female_lead_name,
         )
-        user_prompt = self._pm.build_character_user_prompt(world_context, character_hint)
+        user_prompt = self._pm.build_character_user_prompt(
+            world_context, character_hint,
+            plot=plot_outline,
+            existing_characters=existing_characters,
+        )
 
         try:
             raw_text, _usage = await self._llm.generate(
@@ -330,6 +258,8 @@ class GenerationService:
             appearance=data.get("appearance"),
             motivation=data.get("motivation", raw_text[:200]),
             faction=data.get("faction"),
+            first_appearance_chapter=data.get("first_appearance_chapter"),
+            first_appearance_reason=data.get("first_appearance_reason"),
         )
 
     async def generate_main_characters_batch(
@@ -337,19 +267,26 @@ class GenerationService:
         world_setting: WorldSetting,
         style_profile: StyleProfile | None = None,
         names: list[str] | None = None,
+        plot_outline: PlotOutline | None = None,
+        existing_characters: list[Character] | None = None,
     ) -> list[Character]:
         """批量生成角色 — 一次 LLM 调用生成完整人物卡数组。
 
         核心逻辑：
         - 若 names 非空 → AI 必须为列表中每个名字生成标准人物卡
         - 若 names 为空/None → AI 根据世界观自然衍生一男一女核心主角
+        - 当 plot_outline 存在时，AI 会同时推断 first_appearance_chapter。
         """
         world_context = self.get_world_context(world_setting)
         system_prompt = self._pm.build_batch_characters_system_prompt(
             style_profile,
             names=names,
         )
-        user_prompt = self._pm.build_batch_characters_user_prompt(world_context)
+        user_prompt = self._pm.build_batch_characters_user_prompt(
+            world_context,
+            plot=plot_outline,
+            existing_characters=existing_characters,
+        )
 
         try:
             raw_text, _usage = await self._llm.generate(
@@ -385,6 +322,8 @@ class GenerationService:
                     appearance=data.get("appearance"),
                     motivation=data.get("motivation"),
                     faction=data.get("faction"),
+                    first_appearance_chapter=data.get("first_appearance_chapter"),
+                    first_appearance_reason=data.get("first_appearance_reason"),
                 )
             )
 
@@ -395,11 +334,20 @@ class GenerationService:
         world_setting: WorldSetting,
         character_hint: str,
         style_profile: StyleProfile | None = None,
+        plot_outline: PlotOutline | None = None,
+        existing_characters: list[Character] | None = None,
     ) -> Character:
-        """生成配角 — 不涉及主角核心设定约束，用户自由描述。"""
+        """生成配角 — 不涉及主角核心设定约束，用户自由描述。
+
+        当 plot_outline 存在时，AI 会同时推断 first_appearance_chapter。
+        """
         world_context = self.get_world_context(world_setting)
         system_prompt = self._pm.build_extra_character_system_prompt(style_profile)
-        user_prompt = self._pm.build_extra_character_user_prompt(world_context, character_hint)
+        user_prompt = self._pm.build_extra_character_user_prompt(
+            world_context, character_hint,
+            plot=plot_outline,
+            existing_characters=existing_characters,
+        )
 
         try:
             raw_text, _usage = await self._llm.generate(
@@ -422,6 +370,8 @@ class GenerationService:
             appearance=data.get("appearance"),
             motivation=data.get("motivation", raw_text[:200]),
             faction=data.get("faction"),
+            first_appearance_chapter=data.get("first_appearance_chapter"),
+            first_appearance_reason=data.get("first_appearance_reason"),
         )
 
     # ------------------------------------------------------------------
@@ -852,6 +802,7 @@ class GenerationService:
                     "foreshadowing_to_resolve": a.get("foreshadowing_to_resolve", []),
                     "foreshadowing_to_plant": a.get("foreshadowing_to_plant", []),
                     "phases": phases,
+                    "emotional_arc": a.get("emotional_arc", ""),
                 }
             )
         return arcs_out
@@ -1365,6 +1316,7 @@ class GenerationService:
             arc_summaries=arc_summaries,
             current_arc=current_arc,
             budget=budget,
+            market_context=self._market_context,
         )
         user_prompt = self._pm.build_chapter_outline_user_prompt(
             world_ctx,
@@ -1511,6 +1463,7 @@ class GenerationService:
             smart_context=smart_context,
             story_context=story_context,
             relationship_context=relationship_context,
+            market_context=self._market_context,
         )
         user_prompt = self._pm.build_chapter_from_outline_user_prompt(
             world_ctx,
@@ -1620,6 +1573,7 @@ class GenerationService:
             smart_context=smart_context,
             story_context=story_context,
             relationship_context=relationship_context,
+            market_context=self._market_context,
         )
         user_prompt = self._pm.build_chapter_from_outline_stream_prompt(
             world_ctx,
@@ -1686,6 +1640,7 @@ class GenerationService:
         smart_context: str = "",
         story_context: str = "",
         relationship_context: str = "",
+        style_references: str = "",
     ) -> Chapter:
         """基于世界观、角色和剧情节点生成章节内容。
 
@@ -1726,6 +1681,9 @@ class GenerationService:
             smart_context=smart_context,
             story_context=story_context,
             relationship_context=relationship_context,
+            style_references=style_references,
+            market_context=self._market_context,
+            chapter_number=chapter_number,
         )
         user_prompt = self._pm.build_chapter_user_prompt(
             world_ctx,
@@ -1961,6 +1919,7 @@ class GenerationService:
         smart_context: str = "",
         story_context: str = "",
         relationship_context: str = "",
+        style_references: str = "",
     ) -> AsyncGenerator[dict[str, object], None]:
         """流式生成章节正文，逐 chunk yield SSE 事件。
 
@@ -1996,6 +1955,9 @@ class GenerationService:
             smart_context=smart_context,
             story_context=story_context,
             relationship_context=relationship_context,
+            style_references=style_references,
+            market_context=self._market_context,
+            chapter_number=chapter_number,
         )
         user_prompt = self._pm.build_chapter_stream_user_prompt(
             world_ctx,
@@ -2648,68 +2610,12 @@ class GenerationService:
 
     @staticmethod
     def _parse_json(raw_text: str, context: str = "") -> dict:
-        """安全解析 LLM 返回的 JSON，含多次修复兜底。"""
-        cleaned = _extract_json(raw_text)
-        # 第一次尝试：标准解析
+        """安全解析 LLM 返回的 JSON（委托给共享工具模块）。"""
+        from utils.json_extractor import parse_llm_json
         try:
-            return json.loads(cleaned)
-        except (json.JSONDecodeError, Exception) as exc:
-            logger.warning("JSON 解析失败 (%s): %s — 尝试修复", context, exc)
-        # 第二次尝试：修复常见 JSON 问题
-        try:
-            fixed = cleaned.replace("'", '"')
-            fixed = re.sub(r",(\s*[}\]])", r"\1", fixed)  # 去掉多余尾逗号
-            fixed = re.sub(r"(?<=[{\[,])\s*([}\]])", r"\1", fixed)  # 去掉空元素
-            return json.loads(fixed)
-        except (json.JSONDecodeError, Exception) as exc2:
-            logger.warning("JSON 修复失败 (%s): %s — 尝试截断修复", context, exc2)
-        # 第三次尝试：修复 token 截断导致的不完整 JSON
-        try:
-            fixed = cleaned
-            # 统计未闭合的引号数（忽略转义引号）
-            in_string = False
-            escape_next = False
-            quote_count = 0
-            for ch in fixed:
-                if escape_next:
-                    escape_next = False
-                    continue
-                if ch == "\\":
-                    escape_next = True
-                    continue
-                if ch == '"':
-                    quote_count += 1
-                    in_string = not in_string
-            # 奇数个引号 → 有未闭合的字符串，补上闭合引号
-            if quote_count % 2 != 0:
-                fixed += '"'
-            # 用栈追踪未闭合的 { [ ，补上对应的闭合符号
-            stack: list[str] = []
-            in_str = False
-            esc = False
-            for ch in fixed:
-                if esc:
-                    esc = False
-                    continue
-                if ch == "\\":
-                    esc = True
-                    continue
-                if ch == '"':
-                    in_str = not in_str
-                    continue
-                if in_str:
-                    continue
-                if ch in "{[":
-                    stack.append("}" if ch == "{" else "]")
-                elif ch in "}]":
-                    if stack and stack[-1] == ch:
-                        stack.pop()
-            # 补闭合：先闭合字符串内残留内容，再闭合括号
-            for closer in reversed(stack):
-                fixed += closer
-            return json.loads(fixed)
-        except (json.JSONDecodeError, Exception) as exc3:
-            logger.warning("截断修复也失败 (%s): %s — 降级返回空 dict", context, exc3)
+            result = parse_llm_json(raw_text, context)
+            return result if isinstance(result, dict) else {}
+        except ValueError:
             return {}
 
     # ------------------------------------------------------------------

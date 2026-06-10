@@ -194,16 +194,10 @@ class RandomIdeasManager:
             return None
 
         # 解析返回的 JSON
-        cleaned = raw.strip()
-        # 尝试抽取 JSON
-        import re
-
-        m = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if m:
-            cleaned = m.group(0)
+        from utils.json_extractor import parse_llm_json
         try:
-            data = json.loads(cleaned)
-        except json.JSONDecodeError:
+            data = parse_llm_json(raw, "random_idea_replenish")
+        except ValueError:
             logger.warning("补货 LLM 返回非 JSON，降级: %s", raw[:200])
             return None
 

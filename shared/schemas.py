@@ -67,6 +67,10 @@ class Character(BaseModel):
         default=None, ge=1,
         description="首次出场章节号（None 表示第 1 章即出场，设置后章节生成时在该章之前不注入此角色）"
     )
+    first_appearance_reason: Optional[str] = Field(
+        default=None, max_length=200,
+        description="首次出场理由（AI 推断角色在该章节出场的原因）"
+    )
     version: int = Field(default=1, ge=1, description="版本号")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -90,32 +94,34 @@ class Act(BaseModel):
 
 
 class ArcPhase(BaseModel):
-    """弧线内阶段里程碑 — 把弧线拆成 3~5 个叙事阶段，防止 AI 一章写完整弧。"""
+    """弧线内阶段里程碑 — 把弧线拆成若干叙事阶段，引导节奏但不强制锁死。"""
 
     phase_order: int = Field(..., ge=1, description="阶段序号")
     title: str = Field(..., min_length=1, max_length=100, description="阶段标题（如：铺垫引入）")
     start_offset: int = Field(..., ge=0, description="阶段起始偏移（相对弧线起始，从0开始）")
     end_offset: int = Field(..., ge=1, description="阶段结束偏移（相对弧线起始）")
     narrative_task: str = Field(default="", max_length=500, description="本阶段的叙事任务（该做什么）")
-    forbidden_rush: str = Field(default="", max_length=500, description="禁止提前推进的内容（不该做什么）")
+    forbidden_rush: str = Field(default="", max_length=500, description="节奏建议：不宜提前推进的内容（可选，非强制约束）")
+    emotional_target: str = Field(default="", max_length=300, description="本阶段情绪目标（如：读者感到危机感、压抑到释放、期待感拉满）")
 
 
 class StoryArc(BaseModel):
-    """故事弧线 — 卷内的具体剧情线（50-80 章为一个弧线）。"""
+    """故事弧线 — 卷内的具体剧情线。长度由剧情复杂度决定，不做硬性限制。"""
 
     id: str = Field(default_factory=lambda: str(uuid4()))
     title: str = Field(..., min_length=1, max_length=100, description="弧线标题")
     summary: str = Field(default="", max_length=2000, description="弧线概要（200-500字）")
     order: int = Field(..., ge=1, description="弧线序号（全局）")
     volume_order: int = Field(default=1, ge=1, description="所属卷序号")
-    planned_chapters: int = Field(default=50, ge=10, le=200, description="预计章节数")
+    planned_chapters: int = Field(default=50, ge=3, le=300, description="预计章节数（短弧3~25，中弧25~60，长弧60~300）")
     start_chapter: int = Field(default=1, ge=1, description="起始章节号")
     end_chapter: Optional[int] = Field(default=None, description="结束章节号（完成后填充）")
     status: str = Field(default="planned", description="状态: planned/active/completed")
     core_conflict: str = Field(default="", max_length=1000, description="本弧线核心冲突")
     key_characters: list[str] = Field(default_factory=list, description="本弧线重点角色")
     resolution: str = Field(default="", max_length=1000, description="弧线收束条件/预期结局")
-    phases: list[ArcPhase] = Field(default_factory=list, description="弧线内阶段里程碑（3~5个阶段）")
+    phases: list[ArcPhase] = Field(default_factory=list, description="弧线内阶段里程碑（可选，0~5个阶段，短弧可省略）")
+    emotional_arc: str = Field(default="", max_length=500, description="整体情绪走向（如：压抑→爆发→释放→新危机）")
 
 
 class Volume(BaseModel):
@@ -128,6 +134,8 @@ class Volume(BaseModel):
     estimated_chapters: int = Field(default=200, ge=10, description="预计章节数")
     division_criteria: str = Field(default="", max_length=500, description="划分理由（世界观转换/境界突破/地图切换等）")
     arcs: list[StoryArc] = Field(default_factory=list, description="本卷内的弧线列表")
+    quick_arcs: list["QuickArc"] = Field(default_factory=list, description="本卷内的短弧列表（支线/副本/过渡）")
+    emotional_arc: str = Field(default="", max_length=500, description="本卷整体情绪走向")
     status: str = Field(default="planned", description="状态: planned/active/completed")
 
 
@@ -145,6 +153,20 @@ class ArcSummary(BaseModel):
     foreshadowing_resolved: list[str] = Field(default_factory=list, description="本弧回收的伏笔（从前面弧来的）")
 
 
+class QuickArc(BaseModel):
+    """轻量级剧情弧 — 适用于支线、副本、过渡性剧情（3~15 章）。"""
+
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    title: str = Field(..., min_length=1, max_length=100, description="短弧标题")
+    summary: str = Field(default="", max_length=1000, description="短弧概要")
+    hook: str = Field(default="", max_length=500, description="开篇钩子（吸引读者的切入点）")
+    resolution: str = Field(default="", max_length=500, description="收束条件/预期结局")
+    emotional_arc: str = Field(default="", max_length=300, description="情绪走向（如：紧张→释放→收获）")
+    estimated_chapters: int = Field(default=5, ge=3, le=15, description="预估章节数")
+    key_characters: list[str] = Field(default_factory=list, description="关键角色")
+    status: str = Field(default="planned", description="状态: planned/active/completed")
+
+
 class PlotOutline(BaseModel):
     """剧情大纲。"""
 
@@ -155,6 +177,7 @@ class PlotOutline(BaseModel):
     volumes: list[Volume] = Field(default_factory=list, description="卷列表（顶层结构）")
     acts: list[Act] = Field(default_factory=list, description="分幕列表（向后兼容，弧线模式下为空）")
     arcs: list[StoryArc] = Field(default_factory=list, description="弧线列表（扁平化，供 pacing 使用）")
+    quick_arcs: list[QuickArc] = Field(default_factory=list, description="短弧列表（扁平化，支线/副本/过渡）")
     current_arc_index: int = Field(default=0, ge=0, description="当前活跃弧线索引")
     theme: Optional[str] = Field(default=None, description="主题主旨")
     narrative_perspective: Optional[str] = Field(default=None, description="叙事视角")
@@ -570,3 +593,41 @@ class ChapterExtractionResult(BaseModel):
     character_changes: list[CharacterExtraction] = Field(default_factory=list)
     story_changes: Optional[StoryChangesExtraction] = Field(default=None)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+# ------------------------------------------------------------------
+# 拆文分析报告
+# ------------------------------------------------------------------
+
+
+class HookTechnique(BaseModel):
+    """单个钩子技法。"""
+    name: str = Field(..., description="技法名称（如：悬念钩、反转钩、危机钩）")
+    description: str = Field(default="", description="技法说明")
+    example: str = Field(default="", description="原文示例")
+    hook_type: str = Field(default="chapter_end", description="类型：chapter_end / chapter_start / paragraph")
+
+
+class EmotionalPoint(BaseModel):
+    """情绪曲线上的一个点。"""
+    chapter: int = Field(..., description="章节号")
+    emotion: str = Field(default="", description="情绪标签（如：紧张、轻松、感动、愤怒）")
+    score: float = Field(default=0.0, ge=-10, le=10, description="情绪值 -10(极悲) ~ +10(极喜)")
+    description: str = Field(default="", description="情绪描述")
+
+
+class AnalysisReport(BaseModel):
+    """拆文分析报告 — 分析参考文本的结构、风格、钩子技法。"""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    source_title: str = Field(default="", max_length=200, description="来源标题")
+    source_text_length: int = Field(default=0, description="原文字符数")
+    golden_chapters: list[dict] = Field(default_factory=list, description="黄金三章分析")
+    hook_techniques: list[HookTechnique] = Field(default_factory=list, description="钩子技法列表")
+    emotional_curve: list[EmotionalPoint] = Field(default_factory=list, description="情绪曲线")
+    pacing_analysis: dict = Field(default_factory=dict, description="节奏分析 {fast_count, slow_count, avg_tension}")
+    character_arcs: list[dict] = Field(default_factory=list, description="角色弧线")
+    writing_style: dict = Field(default_factory=dict, description="文风特征 {sentence_len, dialog_ratio, description_density}")
+    reusable_patterns: list[str] = Field(default_factory=list, description="可复用套路/桥段")
+    genre_tags: list[str] = Field(default_factory=list, description="识别出的题材标签")
+    summary: str = Field(default="", max_length=1000, description="拆文总评")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

@@ -842,6 +842,7 @@ export default function ChapterStep({ onBack }: Props) {
              key_characters: arcData.key_characters,
              resolution: arcData.resolution,
              phases: arcData.phases || [],
+             emotional_arc: arcData.emotional_arc || '',
             }
             addArc(newArc)
             startCh += arcData.planned_chapters

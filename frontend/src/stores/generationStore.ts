@@ -313,6 +313,8 @@ interface GenerationState {
   setForeshadowing: (list: ForeshadowingData[]) => void
   /** 获取进行中的伏笔列表（open + partially_resolved） */
   getOpenForeshadowing: () => ForeshadowingData[]
+  /** 删除与指定章节关联的所有伏笔（planted_chapter 或 resolved_chapter 匹配） */
+  removeForeshadowingByChapter: (chapterNumber: number) => void
 }
 
 /* ── 辅助类型 ────────────────────────────── */
@@ -796,6 +798,13 @@ export const useGenerationStore = create<GenerationState>()(
         const state = _get()
         return state.foreshadowing.filter((fs) => fs.status === 'open' || fs.status === 'partially_resolved')
       },
+
+      removeForeshadowingByChapter: (chapterNumber) =>
+        set((state) => ({
+          foreshadowing: state.foreshadowing.filter(
+            (fs) => fs.planted_chapter !== chapterNumber && fs.resolved_chapter !== chapterNumber
+          ),
+        })),
     }),
     {
       name: getProgressKey(),

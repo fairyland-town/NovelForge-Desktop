@@ -114,6 +114,7 @@ function sanitizeCharacter(raw: Character): Character {
   faction: finalFaction,
   status: raw.status,
   first_appearance_chapter: raw.first_appearance_chapter ?? null,
+  first_appearance_reason: raw.first_appearance_reason ?? null,
   version: raw.version,
   created_at: raw.created_at,
   updated_at: raw.updated_at,
@@ -131,6 +132,7 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
   world,
   characters,
   style,
+  plot,
   isGenerating,
   male_lead_name,
   female_lead_name,
@@ -160,6 +162,12 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
  /* ── 局部重新构思状态：记录正在reroll的角色index ── */
  const [rerollingMap, setRerollingMap] = useState<Record<number, boolean>>({})
 
+ /* ── 总字数计算：所有角色的背景+外貌+动机 ── */
+ const CHAR_BUDGET = 5000
+ const totalCharCount = characters.reduce((sum, ch) => {
+  return sum + (ch.background_story?.length || 0) + (ch.appearance?.length || 0) + (ch.motivation?.length || 0)
+ }, 0)
+ const overBudget = totalCharCount > CHAR_BUDGET
 
  /* ── 组装 Payload：从 Store 捞男主/女主名字 ── */
  const assembleNames = (): string[] => {
@@ -176,7 +184,11 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
   setGenerating(true)
   try {
    const names = assembleNames()
-   const result = await generateBatchCharacters(world, names, style ?? undefined)
+   const result = await generateBatchCharacters(
+    world, names, style ?? undefined,
+    plot ?? undefined,
+    characters.length > 0 ? characters : undefined,
+   )
    const sanitized = result.map(sanitizeCharacter)
 
    // 检查是否有字段被置空（说明解析失败）
@@ -222,7 +234,11 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
    const genderHint = oldChar.gender ? `性别：${oldChar.gender}` : ''
    const typeHint = oldChar.occupation ? `身份：${oldChar.occupation}` : ''
    const hint = [genderHint, typeHint].filter(Boolean).join('，') || `角色 ${oldChar.name}`
-   const result = sanitizeCharacter(await generateCharacter(world, hint, style ?? undefined))
+   const result = sanitizeCharacter(await generateCharacter(
+    world, hint, style ?? undefined,
+    plot ?? undefined,
+    characters.length > 0 ? characters : undefined,
+   ))
    // preserve the original id so the card key stays stable
    updateCharacter(index, 'name', result.name)
    updateCharacter(index, 'age', result.age)
@@ -235,6 +251,8 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
    updateCharacter(index, 'motivation', result.motivation)
    updateCharacter(index, 'faction', result.faction)
    updateCharacter(index, 'status', result.status)
+   updateCharacter(index, 'first_appearance_chapter', result.first_appearance_chapter)
+   updateCharacter(index, 'first_appearance_reason', result.first_appearance_reason)
 
    // reroll 后检查解析失败
    const failures: string[] = []
@@ -257,7 +275,11 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
   setParseErrors([])
   setExtraLoading(true)
   try {
-   const result = sanitizeCharacter(await generateExtraCharacter(world, character_extra_hint.trim(), style ?? undefined))
+   const result = sanitizeCharacter(await generateExtraCharacter(
+    world, character_extra_hint.trim(), style ?? undefined,
+    plot ?? undefined,
+    characters.length > 0 ? characters : undefined,
+   ))
    addCharacter(result)
    setCharacterExtraHint('')
 
@@ -371,14 +393,16 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
       </h3>
       <p className="text-xs text-gray-400 dark:text-[#98989D]/70">点击字段可直接编辑</p>
      </div>
-     {/* ── 推演截断提示 ──────────────────── */}
-     <div className="mb-4 px-3 py-2 bg-blue-50 dark:bg-[#0A84FF]/[0.08] border border-blue-200 dark:border-[#0A84FF]/[0.2] rounded-lg text-[11px] text-blue-600 dark:text-blue-400/80 leading-relaxed">
-      💡 推演大纲时，角色信息有字数上限（所有角色合计 5000 字符）。
-      其中 <span className="font-medium">背景故事截断 300 字</span>、
-      <span className="font-medium">外貌截断 100 字</span>、
-      <span className="font-medium">核心动机截断 200 字</span>，
-      超出部分不会发送给 AI。请合理精简描述以获得最佳推演效果。
-     </div>
+     {/* ── 推演截断提示（仅超限时显示） ──────── */}
+     {overBudget && (
+      <div className="mb-4 px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-lg text-[11px] text-amber-700 dark:text-amber-400/80 leading-relaxed">
+       ⚠️ 角色信息已超出 5000 字符预算（当前 {totalCharCount} 字）。
+       超出后将启动截断：<span className="font-medium">背景故事 300 字</span>、
+       <span className="font-medium">外貌 100 字</span>、
+       <span className="font-medium">核心动机 200 字</span>，
+       超出部分不会发送给 AI。请精简描述以获得最佳推演效果。
+      </div>
+     )}
      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
       {characters.map((ch, i) => (
        <CharacterCard
@@ -390,6 +414,7 @@ export default function CharacterStep({ onConfirm, onBack }: Props) {
         onReroll={handleRerollCharacter}
         isRerolling={!!rerollingMap[i]}
         readOnly={readOnly}
+        showLimits={overBudget}
        />
       ))}
      </div>
@@ -487,6 +512,7 @@ function CharacterCard({
  onReroll,
  isRerolling,
  readOnly,
+ showLimits,
 }: {
  index: number
  character: Character
@@ -495,6 +521,7 @@ function CharacterCard({
  onReroll: (index: number) => void
  isRerolling: boolean
  readOnly: boolean
+ showLimits: boolean
 }) {
  const set = (key: keyof Character) => (v: string | string[] | number | null) =>
   onChange(index, key, v as Character[keyof Character])
@@ -570,6 +597,7 @@ function CharacterCard({
       onChange={set('name')}
       className="col-span-2"
       large
+      maxLength={showLimits ? 50 : undefined}
      />
     </div>
 
@@ -579,11 +607,13 @@ function CharacterCard({
       label="性别"
       value={character.gender ?? ''}
       onChange={(v) => set('gender')(v || null)}
+      maxLength={showLimits ? 10 : undefined}
      />
      <InlineField
       label="年龄"
       value={character.age?.toString() ?? ''}
       onChange={(v) => set('age')(v ? Number(v) : null)}
+      maxLength={showLimits ? 5 : undefined}
      />
     </div>
 
@@ -593,6 +623,7 @@ function CharacterCard({
       label="职业/身份"
       value={character.occupation ?? ''}
       onChange={(v) => set('occupation')(v || null)}
+      maxLength={showLimits ? 30 : undefined}
      />
     </div>
 
@@ -602,6 +633,7 @@ function CharacterCard({
       label="性格"
       values={character.personality}
       onChange={set('personality')}
+      maxLength={showLimits ? 100 : undefined}
      />
     </div>
 
@@ -611,6 +643,7 @@ function CharacterCard({
       label="核心能力"
       values={character.abilities}
       onChange={set('abilities')}
+      maxLength={showLimits ? 100 : undefined}
      />
     </div>
 
@@ -620,6 +653,7 @@ function CharacterCard({
       label="所属势力"
       value={character.faction ?? ''}
       onChange={(v) => set('faction')(v || null)}
+      maxLength={showLimits ? 30 : undefined}
      />
     </div>
 
@@ -629,6 +663,7 @@ function CharacterCard({
       label="核心动机"
       value={character.motivation ?? ''}
       onChange={(v) => set('motivation')(v || null)}
+      maxLength={showLimits ? 200 : undefined}
      />
     </div>
 
@@ -639,6 +674,7 @@ function CharacterCard({
       value={character.background_story}
       onChange={set('background_story')}
       rows={3}
+      maxLength={showLimits ? 300 : undefined}
      />
     </div>
 
@@ -649,6 +685,7 @@ function CharacterCard({
       value={character.appearance ?? ''}
       onChange={(v) => set('appearance')(v || null)}
       rows={2}
+      maxLength={showLimits ? 100 : undefined}
      />
     </div>
 
@@ -682,6 +719,11 @@ function CharacterCard({
        </button>
       )}
      </div>
+     {character.first_appearance_reason && (
+      <p className="text-xs text-gray-400 dark:text-white/40 mt-1 italic">
+       {character.first_appearance_reason}
+      </p>
+     )}
      <p className="text-xs text-gray-400 mt-1">设置后该角色在指定章节之前不会出现在生成内容中</p>
     </div>
 
@@ -719,23 +761,36 @@ function InlineField({
  onChange,
  large,
  className = '',
+ maxLength,
 }: {
  label: string
  value: string
  onChange: (v: string) => void
  large?: boolean
  className?: string
+ maxLength?: number
 }) {
+ const count = value.length
+ const over = maxLength ? count > maxLength : false
+
  return (
   <div className={className}>
    <label className="block text-[10px] font-medium text-gray-400 dark:text-[#98989D]/70 mb-0.5 uppercase tracking-wide">
-    {label}
+    <span>{label}</span>
+    {maxLength && (
+     <span className={`float-right normal-case tracking-normal ${over ? 'text-red-500 dark:text-red-400 font-semibold' : ''}`}>
+      {count}/{maxLength}
+     </span>
+    )}
    </label>
    <Input inputSize="sm"
     className={large ? 'font-semibold text-gray-800 dark:text-white' : 'text-gray-600 dark:text-white/70'}
     value={value}
     onChange={(e) => onChange(e.target.value)}
    />
+   {over && (
+    <p className="text-[10px] text-red-500 dark:text-red-400 mt-0.5">⚠️ 超出部分不会发送给 AI</p>
+   )}
   </div>
  )
 }
@@ -747,22 +802,35 @@ function InlineArea({
  value,
  onChange,
  rows = 2,
+ maxLength,
 }: {
  label: string
  value: string
  onChange: (v: string) => void
  rows?: number
+ maxLength?: number
 }) {
+ const count = value.length
+ const over = maxLength ? count > maxLength : false
+
  return (
   <div>
    <label className="block text-[10px] font-medium text-gray-400 dark:text-[#98989D]/70 mb-0.5 uppercase tracking-wide">
-    {label}
+    <span>{label}</span>
+    {maxLength && (
+     <span className={`float-right normal-case tracking-normal ${over ? 'text-red-500 dark:text-red-400 font-semibold' : ''}`}>
+      {count}/{maxLength}
+     </span>
+    )}
    </label>
    <Textarea
     rows={rows}
     value={value}
     onChange={(e) => onChange(e.target.value)}
    />
+   {over && (
+    <p className="text-[10px] text-red-500 dark:text-red-400 mt-0.5">⚠️ 超出部分不会发送给 AI</p>
+   )}
   </div>
  )
 }
@@ -773,10 +841,12 @@ function InlineTags({
  label,
  values,
  onChange,
+ maxLength,
 }: {
  label: string
  values: string[]
  onChange: (v: string[]) => void
+ maxLength?: number
 }) {
  const [text, setText] = useState(values.join('、'))
 
@@ -792,11 +862,19 @@ function InlineTags({
   setText(values.join('、'))
  }
 
+ const count = text.length
+ const over = maxLength ? count > maxLength : false
+
  return (
   <div>
    <label className="block text-[10px] font-medium text-gray-400 dark:text-[#98989D]/70 mb-0.5 uppercase tracking-wide">
-    {label}
+    <span>{label}</span>
     <span className="font-normal lowercase ml-1">（顿号分隔）</span>
+    {maxLength && (
+     <span className={`float-right normal-case tracking-normal ${over ? 'text-red-500 dark:text-red-400 font-semibold' : ''}`}>
+      {count}/{maxLength}
+     </span>
+    )}
    </label>
    <Input inputSize="sm"
     value={text}
@@ -804,6 +882,9 @@ function InlineTags({
     onFocus={handleFocus}
     onBlur={handleBlur}
    />
+   {over && (
+    <p className="text-[10px] text-red-500 dark:text-red-400 mt-0.5">⚠️ 超出部分不会发送给 AI</p>
+   )}
   </div>
  )
 }

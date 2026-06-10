@@ -5,16 +5,20 @@
    3. ⚙️ 高级自定义（折叠面板）
 
    🧠 脑洞灵感库：从后端动态获取，支持消耗后触发异步 AI 补货
+   📊 番茄风向标：根据当前热门趋势生成题材
    ────────────────────────────────────────────── */
 
-import { useState, useMemo, useRef, useEffect } from 'react'
-import { analyzeStyle, generateRandomIdeaFull, consumeIdea, fetchIdeas } from '../../services/api'
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import {
+  analyzeStyle, generateRandomIdeaFull, consumeIdea, fetchIdeas,
+  fetchMarketTrends, refreshMarketTrends, generateMarketTrendIdea,
+} from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
 import ReadOnlyBanner from '../ReadOnlyBanner'
 import Loading from '../common/Loading'
 import type { StyleProfile } from '../../types'
-import { Check, ChevronDown, Wand2, Search, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, Wand2, Search, Trash2, TrendingUp, RefreshCw } from 'lucide-react'
 import { Textarea } from '../ui/textarea'
 import { Select } from '../ui/select'
 
@@ -163,7 +167,190 @@ const PRESET_CARDS = [
       '保证整个故事结构能支撑起漫长无尽的脑洞狂欢与规则解构，拒绝任何形式的仓促收尾。',
       
   },
+  {
+    id: 'fanqie_都市逆袭',
+    name: '番茄都市逆袭',
+    emoji: '🏙️',
+    description: '草根逆袭，身份反转，财富碾压，圈层突破',
+    gradient: 'from-blue-500 via-cyan-500 to-teal-400',
+    style_prompt:
+      '【番茄都市逆袭流创作铁律】\n' +
+      '你正在创作一篇「都市逆袭」小说，核心是阶层跃迁与身份反转。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【起点极低·痛点精准】主角开局必须处于社会底层（被退婚/被开除/被看不起/负债累累），' +
+      '精准击中读者的现实焦虑。逆袭的起点越低，爽感越强。\n\n' +
+      '2.【财富可视化·消费爽感】金钱必须具象化。不要写"他很有钱"，要写"他随手甩出黑卡买了整层楼"。' +
+      '每一章都要有消费场景（豪车/名表/豪宅/私人飞机），用物质冲击刺激多巴胺。\n\n' +
+      '3.【身份反转·打脸循环】核心节奏：被看不起→暴露身份→对方跪舔→更大的势力看不起→再暴露。' +
+      '身份要一层一层剥，永远有更大的后台在后面。打脸要连环打，不能只打一次就结束。\n\n' +
+      '4.【圈层突破·势利眼群像】设计完整的鄙视链：穷人→中产→富人→顶级豪门→隐世家族。' +
+      '每个圈层都有代表性的势利眼角色，他们的态度会随着主角身份暴露而180度翻转。\n\n' +
+      '5.【金手指不限于系统】金手指可以是：传承/觉醒/血脉/奇遇/重生记忆/医术/鉴宝/武道。' +
+      '不强制绑定"系统"，但金手指必须能直接转化为财富或权力。\n\n' +
+      '6.【感情线·征服而非倒贴】女主不是无脑倒贴，而是被主角的实力和人格魅力征服。' +
+      '可以设置"先婚后爱"或"契约婚姻"等经典桥段，但要有情感递进，不能突然就爱上。\n\n' +
+      '7.【节奏极快·三章一高潮】每三章必须完成一个小逆袭循环（被挑衅→反击→打脸成功）。' +
+      '拒绝长篇铺垫，第一章就要有冲突。商战/家族争斗/感情线交织推进，不能单线拖沓。\n\n' +
+      '8.【口语化·短句为主】行文口语化，对话要像真人说话。段落简短，适合手机阅读。' +
+      '拒绝文绉绉的书面语和大段心理描写。',
+  },
+  {
+    id: 'fanqie_历史争霸',
+    name: '番茄历史争霸',
+    emoji: '⚔️',
+    description: '种田基建，军事征伐，权谋朝堂，势力扩张',
+    gradient: 'from-amber-600 via-yellow-600 to-orange-500',
+    style_prompt:
+      '【番茄历史争霸流创作铁律】\n' +
+      '你正在创作一篇「历史争霸」小说，核心是穿越古代建立势力、争霸天下。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【穿越开局·现代优势】主角穿越到古代（或架空历史），利用现代知识碾压古人。' +
+      '知识可以是：军事战术/农业技术/工业制造/商业思维/医学常识。但要合理，不能直接造核弹。\n\n' +
+      '2.【种田基建·势力养成】核心玩法是"从零开始建设势力"：招兵买马→发展农业→建立工坊→训练军队→扩张领土。' +
+      '每一章都要有"势力增长"的反馈，让读者看着主角的地盘一点点变大。\n\n' +
+      '3.【军事征伐·热血燃向】战斗描写要有画面感：排兵布阵、奇袭伏击、攻城守城。' +
+      '主角的军事才能要体现在战术层面（以少胜多、声东击西），不能只是"人多力量大"。\n\n' +
+      '4.【权谋朝堂·暗流涌动】朝堂斗争不能写成宫斗剧。要有：派系博弈、情报暗战、经济封锁、外交斡旋。' +
+      '主角既要打仗也要搞政治，两手都要硬。\n\n' +
+      '5.【人才收集·群英荟萃】设计有魅力的文臣武将角色，每个人都有独特性格和能力。' +
+      "主角'收服人才'的过程要有戏剧性（三顾茅庐/以德服人/不打不相识），不能直接'系统招募'。" +
+      '\n\n' +
+      '6.【历史感·接地气】虽然是爽文，但要有历史质感：服饰/饮食/礼仪/建筑要符合时代背景。' +
+      '可以架空但不能魔改，读者是来看历史争霸的不是来看修仙的。\n\n' +
+      '7.【节奏：小胜→大胜→危机→逆转】每卷节奏：小胜积累信心→遭遇大危机→绝境逆转→势力飞跃。' +
+      '不能一直顺风顺水，要有"差点翻车"的紧张感。\n\n' +
+      '8.【长线布局·天下大势】前期的种田扩张只是铺垫，后期要揭示更大的天下格局：' +
+      '外族入侵/王朝更替/大陆争霸。确保世界观能支撑超长篇连载。',
+  },
+  {
+    id: 'qidian_凡人修仙',
+    name: '起点凡人流修仙',
+    emoji: '🧘',
+    description: '苟道长生，资源为王，谨慎发育，绝不浪',
+    gradient: 'from-green-500 via-emerald-500 to-teal-500',
+    style_prompt:
+      '【起点凡人流修仙创作铁律】\n' +
+      '你正在创作一篇「凡人流修仙」小说，核心是苟道长生、资源争夺。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【凡人开局·无根无基】主角必须是真正的凡人——没有逆天血脉、没有远古传承、没有系统外挂。' +
+      '唯一的"金手指"是谨慎的性格和一点点运气。出身越普通，读者越有代入感。\n\n' +
+      '2.【苟道至上·绝不浪】主角的核心生存哲学是"苟"：能跑绝不打、能偷绝不抢、能忍绝不爆发。' +
+      '遇到比自己强的对手，第一反应是"怎么逃"而不是"怎么打"。宁可错过机缘也不冒险。\n\n' +
+      '3.【资源为王·修炼经济学】修仙不是靠天赋，是靠资源。灵石/丹药/功法/法宝都是稀缺资源。' +
+      '主角的每一次突破都建立在"攒够了资源"的基础上。要写出"为了一颗丹药算计三天"的紧张感。\n\n' +
+      '4.【长生久视·时间跨度】故事时间跨度极大（百年/千年/万年），主角的敌人换了一茬又一茬。' +
+      '曾经的天才陨落了，曾经的强者老死了，只有主角还活着。"活得久"本身就是最大的金手指。\n\n' +
+      '5.【修仙社会·弱肉强食】修仙界不是武侠江湖，是赤裸裸的丛林法则。' +
+      '没有正义邪恶之分，只有实力强弱。宗门/家族/散修之间的利益博弈才是主线。\n\n' +
+      '6.【战斗：算计大于热血】战斗不是"热血对轰"，是"底牌互亮"。' +
+      '主角每次出手前都要做大量准备：侦查对手→准备法宝→布置陷阱→预留退路。' +
+      '打赢了不是因为强，是因为准备得比对手充分。\n\n' +
+      '7.【慢热节奏·厚积薄发】前期大量铺垫（50-100章）建立世界观和修炼体系，' +
+      '中期开始"小爆发"，后期才是"大爆发"。拒绝前期就无敌，主角要"装孙子"很久。\n\n' +
+      '8.【世界观宏大·飞升体系】下界→中界→上界→仙界→更高位面，每一层都有新的规则和势力。' +
+      '主角在下界是蝼蚁，飞升后又要重新开始苟。确保世界观能支撑千万字级连载。',
+  },
+  {
+    id: 'game_第四天灾',
+    name: '游戏第四天灾',
+    emoji: '🎮',
+    description: '玩家视角，NPC受害，论坛吐槽，群像刻画',
+    gradient: 'from-violet-500 via-purple-500 to-fuchsia-500',
+    style_prompt:
+      '【游戏第四天灾流创作铁律】\n' +
+      '你正在创作一篇「第四天灾」小说，核心是玩家穿越到游戏世界、以NPC视角看玩家。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【NPC视角·反套路】主角是原住民NPC，不是玩家。他能看到玩家的"玩家行为"（无限复活/接任务/下线消失），' +
+      '但其他玩家不知道他是NPC。用NPC的视角吐槽玩家的"第四天灾"行为。\n\n' +
+      '2.【玩家骚操作·节目效果】玩家是"天灾"：他们不怕死、不讲道理、到处搞破坏。' +
+      '设计各种玩家的骚操作：卡BUG/刷副本/团建冲锋/对NPC做奇怪的事。用玩家的混乱衬托主角的无奈。\n\n' +
+      '3.【论坛/世界频道·吐槽担当】穿插"玩家论坛"或"世界频道"的聊天内容，' +
+      '用玩家的吐槽和讨论推动剧情。论坛体是重要的叙事工具，不是可有可无的装饰。\n\n' +
+      '4.【群像刻画·公会政治】玩家不是一个人，是一个群体。设计不同的公会/势力：' +
+      '硬核PVP公会/休闲种田公会/剧情党/商人公会。公会之间的争斗和合作是重要支线。\n\n' +
+      '5.【游戏机制·数据化】保留游戏元素：等级/技能/装备/任务/成就/排行榜。' +
+      '但主角作为NPC，可能有独特的"反游戏"能力（如：给玩家发任务/控制副本BOSS）。\n\n' +
+      '6.【反差感·严肃与搞笑并存】主线可以是严肃的（世界危机/阴谋/战争），' +
+      '但穿插大量玩家的搞笑行为作为调剂。严肃场景和沙雕场景交替，形成独特节奏。\n\n' +
+      '7.【NPC觉醒·打破第四面墙】主角逐渐意识到自己是"游戏中的NPC"，' +
+      '开始利用这个认知优势：知道玩家的弱点、知道游戏机制、知道版本更新内容。\n\n' +
+      '8.【长线运营·版本更新】故事结构模拟游戏运营：每个版本更新带来新地图/新副本/新机制。' +
+      '主角作为NPC要适应每次"版本更新"带来的变化。确保世界观能支撑超长篇。',
+  },
+  {
+    id: 'survival_生存经营',
+    name: '生存经营流',
+    emoji: '🏠',
+    description: '末世囤货，基地建设，资源管理，势力扩张',
+    gradient: 'from-gray-500 via-stone-500 to-zinc-600',
+    style_prompt:
+      '【生存经营流创作铁律】\n' +
+      '你正在创作一篇「生存经营」小说，核心是末世/废土环境下的生存与基地建设。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【开局即危机·生存压力】开局必须是末世/废土/天灾降临，生存环境极度恶劣。' +
+      '食物/水/药品/武器都是稀缺资源，主角的第一要务是"活过今天"。\n\n' +
+      '2.【囤货系统·资源可视化】金手指是"囤货"：重生/穿越前知道末世要来，提前囤积物资。' +
+      '或者有空间/仓库类能力。资源数量要具体化（多少箱罐头/多少升水/多少发子弹），给读者"经营感"。\n\n' +
+      '3.【基地建设·从零到帝国】核心玩法是"建基地"：找据点→加固防御→开垦农田→建立工坊→收容幸存者→扩张领地。' +
+      '每一章都要有"基地升级"的反馈，从避难所到小镇到城市到帝国。\n\n' +
+      '4.【资源管理·硬核经营】不能只写"基地变大了"，要写出经营细节：' +
+      '粮食产量/人口分配/防御工事/外交关系/贸易路线。让读者有"玩模拟经营"的代入感。\n\n' +
+      '5.【外部威胁·持续升级】基地发展的同时，外部威胁也在升级：丧尸潮/变异兽/敌对势力/天灾升级。' +
+      '不能一直和平发展，要定期有"守城战"或"资源争夺战"。\n\n' +
+      '6.【人性博弈·社会重建】末世不只是打怪，更是重建社会。' +
+      '设计不同理念的幸存者群体：独裁者/民主派/宗教狂热者/纯掠夺者。主角要在这些势力间周旋。\n\n' +
+      '7.【科技树·文明复兴】从石器时代→蒸汽时代→电气时代→信息时代，' +
+      '主角带领幸存者"重新点亮科技树"。每次科技突破都是爽点。\n\n' +
+      '8.【节奏：建设→危机→突破→扩张】每卷节奏：和平建设期→遭遇大危机→绝境突破→基地飞跃。' +
+      '不能一直种田也不能一直打，要张弛有度。',
+  },
+  {
+    id: 'lightnovel_二次元',
+    name: '轻小说二次元',
+    emoji: '🌸',
+    description: '角色驱动，情感羁绊，日常温馨，异能校园',
+    gradient: 'from-pink-400 via-rose-400 to-red-400',
+    style_prompt:
+      '【轻小说二次元创作铁律】\n' +
+      '你正在创作一篇「轻小说风格」小说，核心是角色魅力与情感羁绊。\n' +
+      '你必须严格遵守以下铁律：\n\n' +
+      '1.【角色至上·魅力驱动】角色魅力 > 剧情 > 设定。每个角色都要有独特的"萌点"：傲娇/病娇/天然呆/中二/腹黑。' +
+      '读者追的是角色，不是剧情。角色立住了，剧情再烂都有人看。\n\n' +
+      '2.【情感羁绊·细腻描写】核心是"人与人之间的羁绊"：友情/爱情/师徒/宿敌。' +
+      '感情要细腻：一个眼神、一句台词、一个动作，都要有情感重量。拒绝直白的"我喜欢你"，要用行动表达。\n\n' +
+      '3.【日常与非日常交替】日常（校园/家庭/社团）和非日常（战斗/冒险/阴谋）交替推进。' +
+      '日常是建立角色关系的土壤，非日常是升华关系的催化剂。两者缺一不可。\n\n' +
+      '4.【异能/设定为角色服务】异能/超能力设定不是重点，重点是它如何影响角色关系。' +
+      '比如：能读心的角色不敢交朋友、能预知未来的角色活得很痛苦。设定要为角色的情感服务。\n\n' +
+      '5.【对话驱动·台词即人设】大量对话推动剧情，每句台词都要体现角色性格。' +
+      '傲娇说话要"哼，才不是为了你呢"，病娇说话要"你只能看我一个人"。台词即人设。\n\n' +
+      '6.【轻松基调·笑中带泪】基调是轻松愉快的，但要有"刀子"。' +
+      '在温馨的日常中突然插入一个悲伤的过去或残酷的真相，形成情感冲击。笑中带泪才是好故事。\n\n' +
+      '7.【校园/社团场景】如果有校园元素，社团活动是重要的剧情载体：' +
+      '文化祭/体育祭/修学旅行/部室日常。这些场景天然适合展开角色互动。\n\n' +
+      '8.【短弧线·快节奏】每个故事弧线10-20章，解决一个小事件。' +
+      '拒绝长篇大论的铺垫，快速进入角色互动。每章结尾留一个小悬念或一个温馨瞬间。',
+  },
 ] as const
+
+/* ── 模板分组 ──────────────────────── */
+const PRESET_GROUPS = [
+  {
+    name: '番茄系',
+    emoji: '🍅',
+    ids: ['tomato_爽文', 'fanqie_都市逆袭', 'fanqie_历史争霸'],
+  },
+  {
+    name: '起点系',
+    emoji: '⚔️',
+    ids: ['qidian_硬核玄幻', 'qidian_凡人修仙'],
+  },
+  {
+    name: '其他',
+    emoji: '🌀',
+    ids: ['naodong_无限流', 'game_第四天灾', 'survival_生存经营', 'lightnovel_二次元'],
+  },
+]
 
 /* ── 常规流派选项 ──────────────────────── */
 const GENRE_OPTIONS = [
@@ -342,12 +529,164 @@ export default function StyleStep({ onConfirm }: Props) {
   const [rollTriggered, setRollTriggered] = useState(0)
   const [localRefreshCount, setLocalRefreshCount] = useState(0)
   const [aiTakeover, setAiTakeover] = useState(false)
-  const [aiPreferredStyle, setAiPreferredStyle] = useState<'random' | 'tomato_爽文' | 'qidian_硬核玄幻' | 'naodong_无限流'>('random')
+  const [aiPreferredStyle, setAiPreferredStyle] = useState<
+    'random' | 'tomato_爽文' | 'qidian_硬核玄幻' | 'naodong_无限流' |
+    'fanqie_都市逆袭' | 'fanqie_历史争霸' | 'qidian_凡人修仙' |
+    'game_第四天灾' | 'survival_生存经营' | 'lightnovel_二次元'
+  >('random')
   const abortRef = useRef<AbortController | null>(null)
 
   const [shuffleQueue, setShuffleQueue] = useState<IdeaItem[]>(() => [])
   const shuffleIndexRef = useRef(0)
   const consumedRef = useRef(false)
+
+  // ── 分组折叠状态 ──
+  const [expandedGroup, setExpandedGroup] = useState<string | null>('番茄系')
+
+  // ── 番茄风向标状态 ──
+  const [marketExpanded, setMarketExpanded] = useState(false)
+  const [marketLoading, setMarketLoading] = useState(false)
+  const [marketRefreshing, setMarketRefreshing] = useState(false)
+  const [marketGenerating, setMarketGenerating] = useState(false)
+  const [marketData, setMarketData] = useState<{
+    date: string
+    fetched_at: string
+    categories: Array<{ name: string; books: Array<{ title: string; reads: string; intro: string }> }>
+  } | null>(null)
+  const [selectedKeywords, setSelectedKeywords] = useState<string[]>([])
+  const [selectedCategory, setSelectedCategory] = useState('')
+  const [autoRecommended, setAutoRecommended] = useState(false) // 是否是自动推荐的
+
+  // 分类 → 推荐模板映射
+  const CATEGORY_TEMPLATE_MAP: Record<string, string> = {
+    '都市修真': 'fanqie_都市逆袭', '都市日常': 'fanqie_都市逆袭',
+    '都市高武': 'fanqie_都市逆袭', '都市种田': 'fanqie_都市逆袭',
+    '都市脑洞': 'fanqie_都市逆袭',
+    '战神赘婿': 'tomato_爽文', '男频衍生': 'tomato_爽文',
+    '传统玄幻': 'qidian_硬核玄幻', '西方奇幻': 'qidian_硬核玄幻',
+    '玄幻脑洞': 'qidian_硬核玄幻',
+    '东方仙侠': 'qidian_凡人修仙',
+    '历史古代': 'fanqie_历史争霸', '历史脑洞': 'fanqie_历史争霸',
+    '抗战谍战': 'fanqie_历史争霸',
+    '悬疑脑洞': 'naodong_无限流', '悬疑灵异': 'naodong_无限流',
+    '科幻末世': 'survival_生存经营',
+    '游戏体育': 'game_第四天灾', '动漫衍生': 'game_第四天灾',
+  }
+
+  // 关键词 → 推荐模板映射
+  const KEYWORD_TEMPLATE_MAP: Record<string, string> = {
+    '重生': 'tomato_爽文', '系统': 'tomato_爽文', '签到': 'tomato_爽文',
+    '赘婿': 'tomato_爽文', '兵王': 'tomato_爽文', '神医': 'tomato_爽文',
+    '战神': 'tomato_爽文', '逆袭': 'fanqie_都市逆袭', '打脸': 'tomato_爽文',
+    '龙王': 'tomato_爽文',
+    '修仙': 'qidian_凡人修仙', '修真': 'qidian_凡人修仙',
+    '渡劫': 'qidian_凡人修仙', '飞升': 'qidian_凡人修仙',
+    '玄幻': 'qidian_硬核玄幻', '斗气': 'qidian_硬核玄幻',
+    '武魂': 'qidian_硬核玄幻', '血脉': 'qidian_硬核玄幻',
+    '都市': 'fanqie_都市逆袭',
+    '末世': 'survival_生存经营', '废土': 'survival_生存经营',
+    '丧尸': 'survival_生存经营', '异能': 'survival_生存经营',
+    '历史': 'fanqie_历史争霸', '架空': 'fanqie_历史争霸',
+    '三国': 'fanqie_历史争霸', '争霸': 'fanqie_历史争霸',
+    '灵异': 'naodong_无限流', '诡异': 'naodong_无限流',
+    '科幻': 'survival_生存经营', '星际': 'survival_生存经营',
+    '游戏': 'game_第四天灾', '网游': 'game_第四天灾', '电竞': 'game_第四天灾',
+    '军旅': 'fanqie_历史争霸',
+    '穿越': 'fanqie_历史争霸', '升级': 'qidian_硬核玄幻',
+  }
+
+  // 根据选中的分类和关键词计算推荐模板
+  const getRecommendedTemplate = (category: string, keywords: string[]): string | null => {
+    // 优先按分类推荐
+    if (category && CATEGORY_TEMPLATE_MAP[category]) {
+      return CATEGORY_TEMPLATE_MAP[category]
+    }
+    // 其次按关键词投票
+    if (keywords.length > 0) {
+      const votes: Record<string, number> = {}
+      for (const kw of keywords) {
+        const template = KEYWORD_TEMPLATE_MAP[kw]
+        if (template) votes[template] = (votes[template] || 0) + 1
+      }
+      const sorted = Object.entries(votes).sort((a, b) => b[1] - a[1])
+      if (sorted.length > 0) return sorted[0][0]
+    }
+    return null
+  }
+
+  // 加载本地缓存的市场数据
+  const loadMarketData = useCallback(async () => {
+    setMarketLoading(true)
+    try {
+      const res = await fetchMarketTrends()
+      if (res.cached && res.data) setMarketData(res.data as typeof marketData)
+    } catch { /* ignore */ }
+    finally { setMarketLoading(false) }
+  }, [])
+
+  useEffect(() => { loadMarketData() }, [loadMarketData])
+
+  // 刷新市场数据
+  const handleMarketRefresh = async () => {
+    setMarketRefreshing(true)
+    try {
+      const res = await refreshMarketTrends()
+      if (res.data) setMarketData(res.data as typeof marketData)
+    } catch { /* ignore */ }
+    finally { setMarketRefreshing(false) }
+  }
+
+  // 切换关键词选择
+  const toggleKeyword = (kw: string) => {
+    setSelectedKeywords(prev => {
+      const next = prev.includes(kw) ? prev.filter(k => k !== kw) : [...prev, kw]
+      // 自动推荐模板
+      const recommended = getRecommendedTemplate(selectedCategory, next)
+      if (recommended) {
+        setSelectedPresetId(recommended)
+        setAutoRecommended(true)
+      }
+      return next
+    })
+  }
+
+  // 提取高频关键词
+  const getMarketKeywords = (): Array<{ name: string; count: number }> => {
+    if (!marketData) return []
+    const allText = marketData.categories
+      .flatMap(cat => cat.books.map(b => `${b.title} ${b.intro}`))
+      .join(' ')
+    const keywords = [
+      '重生', '系统', '穿越', '无敌', '升级', '签到', '赘婿', '兵王', '神医', '战神',
+      '修仙', '修真', '玄幻', '都市', '逆袭', '末世', '异能', '历史', '灵异', '科幻',
+      '游戏', '电竞', '军旅',
+    ]
+    return keywords
+      .map(kw => ({ name: kw, count: (allText.match(new RegExp(kw, 'g')) || []).length }))
+      .filter(k => k.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12)
+  }
+
+  // 根据趋势生成创意
+  const handleGenerateFromTrend = async () => {
+    if (!selectedPresetId) return
+    setMarketGenerating(true)
+    try {
+      const res = await generateMarketTrendIdea(selectedPresetId, selectedKeywords)
+      if (res.idea) {
+        applyIdea({
+          id: `market_${Date.now()}`,
+          name: res.idea.name,
+          emoji: res.idea.emoji,
+          description: res.idea.description,
+          targetPresetId: res.idea.targetPresetId,
+          world_description: res.idea.world_description,
+        })
+      }
+    } catch { /* ignore */ }
+    finally { setMarketGenerating(false) }
+  }
 
   const handleConfirm = () => {
     if (rolledIdea && !consumedRef.current) {
@@ -535,6 +874,205 @@ export default function StyleStep({ onConfirm }: Props) {
       <ToastContainer />
 
       {/* ================================================================
+          📊 番茄风向标 — 根据热门趋势生成题材
+          ================================================================ */}
+      <div className={`${cardCls} bg-gradient-to-r from-orange-500/[0.04] via-red-500/[0.03] to-amber-500/[0.04] border-dashed border-orange-500/20`}>
+        <div className="p-5">
+          <button
+            onClick={() => setMarketExpanded(!marketExpanded)}
+            className="w-full flex items-center justify-between"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-orange-500/10 flex items-center justify-center text-2xl">
+                📊
+              </div>
+              <div className="text-left">
+                <h3 className="text-base font-bold text-[#1D1D1F] dark:text-white">番茄风向标</h3>
+                <p className="text-xs text-[#86868B] dark:text-[#98989D]">
+                  根据当前番茄男频阅读榜热门趋势，AI 生成爆款题材
+                  {marketData && <span className="ml-2 text-orange-500/60">数据: {marketData.date}</span>}
+                </p>
+              </div>
+            </div>
+            <ChevronDown className={`w-5 h-5 text-orange-500 transition-transform ${marketExpanded ? 'rotate-180' : ''}`} />
+          </button>
+
+          {marketExpanded && (
+            <div className="mt-4 space-y-4">
+              {/* 刷新按钮 */}
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-[#86868B] dark:text-[#98989D]">
+                  {marketData ? `上次更新: ${new Date(marketData.fetched_at).toLocaleString('zh-CN')}` : '暂无数据'}
+                </span>
+                <button
+                  onClick={handleMarketRefresh}
+                  disabled={marketRefreshing || readOnly}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium
+                    bg-orange-500/20 text-orange-700 dark:text-orange-300
+                    hover:bg-orange-500/30 disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-3 h-3 ${marketRefreshing ? 'animate-spin' : ''}`} />
+                  {marketRefreshing ? '抓取中...' : marketData ? '更新数据' : '抓取数据'}
+                </button>
+              </div>
+
+              {!marketData && !marketLoading && (
+                <div className="text-xs text-[#86868B] dark:text-[#98989D] py-4 text-center">
+                  点击"抓取数据"获取当前番茄男频阅读榜数据
+                </div>
+              )}
+
+              {marketLoading && (
+                <div className="text-xs text-[#86868B] dark:text-[#98989D] py-4 text-center">加载中...</div>
+              )}
+
+              {marketData && (
+                <>
+                  {/* 热门分类 */}
+                  <div>
+                    <div className="text-xs font-medium text-[#1D1D1F] dark:text-white mb-2">
+                      热门分类
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {marketData.categories.map(cat => (
+                        <button
+                          key={cat.name}
+                          onClick={() => {
+                            const newCat = cat.name === selectedCategory ? '' : cat.name
+                            setSelectedCategory(newCat)
+                            // 自动推荐模板
+                            const recommended = getRecommendedTemplate(newCat, selectedKeywords)
+                            if (recommended) {
+                              setSelectedPresetId(recommended)
+                              setAutoRecommended(true)
+                            }
+                          }}
+                          disabled={readOnly}
+                          className={`px-2.5 py-1 rounded-full text-xs transition-all
+                            ${selectedCategory === cat.name
+                              ? 'bg-orange-500 text-white'
+                              : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20'
+                            }`}
+                        >
+                          {cat.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 选择题材标签 */}
+                  <div>
+                    <div className="text-xs font-medium text-[#1D1D1F] dark:text-white mb-2">
+                      <TrendingUp className="w-3.5 h-3.5 inline mr-1 text-orange-500" />
+                      热门题材标签（可多选）
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {getMarketKeywords().map(kw => (
+                        <button
+                          key={kw.name}
+                          onClick={() => toggleKeyword(kw.name)}
+                          disabled={readOnly}
+                          className={`px-2.5 py-1 rounded-full text-xs transition-all
+                            ${selectedKeywords.includes(kw.name)
+                              ? 'bg-orange-500 text-white'
+                              : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20'
+                            }`}
+                        >
+                          {kw.name}({kw.count})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 选择风格模板 */}
+                  <div>
+                    <div className="text-xs font-medium text-[#1D1D1F] dark:text-white mb-2">
+                      选择风格模板
+                      {autoRecommended && selectedPresetId && (
+                        <span className="ml-2 text-orange-500/60 font-normal">
+                          （已根据你的选择自动推荐）
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {PRESET_CARDS.map(preset => (
+                        <button
+                          key={preset.id}
+                          onClick={() => {
+                            setSelectedPresetId(preset.id)
+                            setAutoRecommended(false) // 手动选择，取消自动推荐标记
+                          }}
+                          disabled={readOnly}
+                          className={`relative px-3 py-1.5 rounded-lg text-xs font-medium transition-all
+                            ${selectedPresetId === preset.id
+                              ? 'bg-orange-500 text-white shadow-sm'
+                              : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20'
+                            }`}
+                        >
+                          {preset.emoji} {preset.name}
+                          {selectedPresetId === preset.id && autoRecommended && (
+                            <span className="absolute -top-1.5 -right-1.5 px-1 py-0.5 text-[10px] bg-orange-500 text-white rounded-full">
+                              推荐
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Top 5 书目预览 */}
+                  {marketData.categories.length > 0 && (() => {
+                    const cat = marketData.categories.find(c => c.name === selectedCategory) || marketData.categories[0]
+                    return (
+                      <div className="bg-orange-500/5 rounded-lg p-3">
+                        <div className="text-xs font-medium text-orange-700 dark:text-orange-300 mb-2">
+                          {cat.name} Top 5
+                        </div>
+                        <div className="space-y-1">
+                          {cat.books.slice(0, 5).map((book, i) => (
+                            <div key={i} className="text-xs text-[#86868B] dark:text-[#98989D] truncate">
+                              {i + 1}. 《{book.title}》— {book.reads}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  })()}
+
+                  {/* 生成按钮 */}
+                  <button
+                    onClick={handleGenerateFromTrend}
+                    disabled={!selectedPresetId || marketGenerating || readOnly}
+                    className={`w-full flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-bold text-sm
+                      transition-all duration-300 select-none
+                      ${!selectedPresetId
+                        ? 'bg-gray-200 dark:bg-gray-700 text-gray-400 cursor-not-allowed'
+                        : marketGenerating
+                          ? 'bg-orange-500/50 text-white cursor-not-allowed'
+                          : 'bg-orange-500 text-white hover:bg-orange-600 shadow-sm active:scale-95'
+                      }`}
+                  >
+                    {marketGenerating ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        AI 构思中...
+                      </>
+                    ) : (
+                      <>
+                        <TrendingUp className="w-4 h-4" />
+                        根据趋势生成脑洞
+                        {selectedPresetId && ` (${PRESET_CARDS.find(p => p.id === selectedPresetId)?.name}${selectedKeywords.length > 0 ? '+' + selectedKeywords.join('+') : ''})`}
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ================================================================
           🎲 随机脑洞灵感模块
           ================================================================ */}
       <div className={`${cardCls} bg-gradient-to-r from-[#AF52DE]/[0.04] via-[#FF2D55]/[0.03] to-[#FF9500]/[0.04] border-dashed border-[#AF52DE]/20`}>
@@ -582,13 +1120,19 @@ export default function StyleStep({ onConfirm }: Props) {
           </div>
 
           {/* 指定风格选择器 — 始终可见 */}
-          <div className="mt-3 flex items-center gap-2 px-1">
+          <div className="mt-3 flex flex-wrap items-center gap-2 px-1">
             <span className="text-xs text-[#86868B] dark:text-[#98989D] font-medium">指定风格：</span>
             {([
               { id: 'random' as const, emoji: '🎲', label: '随机' },
               { id: 'tomato_爽文' as const, emoji: '🍅', label: '番茄爽文' },
-              { id: 'qidian_硬核玄幻' as const, emoji: '⚔️', label: '起点硬核' },
-              { id: 'naodong_无限流' as const, emoji: '🧠', label: '脑洞无限流' },
+              { id: 'fanqie_都市逆袭' as const, emoji: '🏙️', label: '都市逆袭' },
+              { id: 'fanqie_历史争霸' as const, emoji: '⚔️', label: '历史争霸' },
+              { id: 'qidian_硬核玄幻' as const, emoji: '⚔️', label: '硬核玄幻' },
+              { id: 'qidian_凡人修仙' as const, emoji: '🧘', label: '凡人修仙' },
+              { id: 'naodong_无限流' as const, emoji: '🌀', label: '无限流' },
+              { id: 'game_第四天灾' as const, emoji: '🎮', label: '第四天灾' },
+              { id: 'survival_生存经营' as const, emoji: '🏠', label: '生存经营' },
+              { id: 'lightnovel_二次元' as const, emoji: '🌸', label: '二次元' },
             ]).map((chip) => (
               <button
                 key={chip.id}
@@ -659,39 +1203,60 @@ export default function StyleStep({ onConfirm }: Props) {
           选择热门爆款风格模板，AI 将自动注入对应写作铁律
         </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-          {PRESET_CARDS.map((preset) => {
-            const isActive = selectedPresetId === preset.id
+        {/* 分组折叠 */}
+        <div className="space-y-3">
+          {PRESET_GROUPS.map((group) => {
+            const groupPresets = PRESET_CARDS.filter(p => group.ids.includes(p.id))
+            const hasSelected = groupPresets.some(p => p.id === selectedPresetId)
+            const isExpanded = hasSelected || expandedGroup === group.name
             return (
-              <button
-                key={preset.id}
-                type="button"
-                disabled={readOnly}
-                onClick={() => handleSelectPreset(preset)}
-                className={`
-                  relative flex flex-col items-start p-6 rounded-2xl border text-left
-                  transition-all duration-300 ease-out cursor-pointer
-                  ${isActive
-                    ? `border-transparent bg-gradient-to-br ${preset.gradient} text-white shadow-lg scale-[1.02] -translate-y-0.5`
-                    : 'border-black/[0.12] dark:border-white/[0.08] bg-white dark:bg-[#2C2C2E] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_4px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.2)] hover:shadow-[0_4px_20px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 text-[#1D1D1F] dark:text-white'
-                  }
-                `}
-              >
-                {isActive && (
-                  <span className="absolute top-3 right-3 w-6 h-6 rounded-full bg-white/90 dark:bg-[#2C2C2E]/90 flex items-center justify-center shadow-sm">
-                    <Check className="w-4 h-4 text-gray-800 dark:text-white" />
+              <div key={group.name} className="rounded-xl border border-black/[0.08] dark:border-white/[0.06] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setExpandedGroup(isExpanded && !hasSelected ? null : group.name)}
+                  className="w-full flex items-center justify-between px-4 py-3 bg-black/[0.02] dark:bg-white/[0.02] hover:bg-black/[0.04] dark:hover:bg-white/[0.04] transition-colors"
+                >
+                  <span className="text-sm font-medium text-[#1D1D1F] dark:text-white">
+                    {group.emoji} {group.name}
+                    {hasSelected && <span className="ml-2 text-xs text-[#007AFF]">（已选）</span>}
                   </span>
+                  <ChevronDown className={`w-4 h-4 text-[#86868B] transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                </button>
+                {isExpanded && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3">
+                    {groupPresets.map((preset) => {
+                      const isActive = selectedPresetId === preset.id
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={readOnly}
+                          onClick={() => handleSelectPreset(preset)}
+                          className={`
+                            relative flex flex-col items-start p-4 rounded-xl border text-left
+                            transition-all duration-200 cursor-pointer
+                            ${isActive
+                              ? `border-transparent bg-gradient-to-br ${preset.gradient} text-white shadow-md`
+                              : 'border-black/[0.08] dark:border-white/[0.06] bg-white dark:bg-[#2C2C2E] hover:shadow-md text-[#1D1D1F] dark:text-white'
+                            }
+                          `}
+                        >
+                          {isActive && (
+                            <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-white/90 dark:bg-[#2C2C2E]/90 flex items-center justify-center">
+                              <Check className="w-3 h-3 text-gray-800 dark:text-white" />
+                            </span>
+                          )}
+                          <span className="text-2xl mb-2">{preset.emoji}</span>
+                          <h4 className={`font-bold text-sm mb-1 ${isActive ? 'text-white' : ''}`}>{preset.name}</h4>
+                          <p className={`text-xs ${isActive ? 'text-white/80' : 'text-[#86868B] dark:text-[#98989D]'}`}>
+                            {preset.description}
+                          </p>
+                        </button>
+                      )
+                    })}
+                  </div>
                 )}
-                <span className={`text-3xl mb-3 ${isActive ? '' : ''}`}>
-                  {preset.emoji}
-                </span>
-                <h4 className={`font-bold text-base mb-1 ${isActive ? 'text-white' : 'text-[#1D1D1F] dark:text-white'}`}>
-                  {preset.name}
-                </h4>
-                <p className={`text-xs leading-relaxed ${isActive ? 'text-white/80' : 'text-[#86868B] dark:text-[#98989D]'}`}>
-                  {preset.description}
-                </p>
-              </button>
+              </div>
             )
           })}
         </div>

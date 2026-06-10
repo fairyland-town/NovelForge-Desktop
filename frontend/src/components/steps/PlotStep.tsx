@@ -703,8 +703,8 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                 <ClickToEditArea
                  value={arc.core_conflict}
                  onChange={(v) => {
-                  // 编辑核心冲突时，清空里程碑
-                  updateArcById(arc.id, { core_conflict: v, phases: [] })
+                  // 编辑核心冲突时，清空里程碑并标记为已修改
+                  updateArcById(arc.id, { core_conflict: v, phases: [], _phasesCleared: true })
                  }}
                  readOnly={readOnly}
                  className="text-xs text-gray-500 dark:text-white/50"
@@ -716,8 +716,8 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                 <ClickToEditArea
                  value={arc.resolution}
                  onChange={(v) => {
-                  // 编辑收束条件时，清空里程碑
-                  updateArcById(arc.id, { resolution: v, phases: [] })
+                  // 编辑收束条件时，清空里程碑并标记为已修改
+                  updateArcById(arc.id, { resolution: v, phases: [], _phasesCleared: true })
                  }}
                  readOnly={readOnly}
                  className="text-xs text-gray-400 dark:text-[#98989D]/60"
@@ -740,8 +740,8 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                  ))}
                 </div>
                )}
-               {/* 生成阶段里程碑按钮 */}
-               {(!arc.phases || arc.phases.length === 0) && (
+               {/* 生成阶段里程碑按钮（只有当里程碑被清空后才显示） */}
+               {arc._phasesCleared && (!arc.phases || arc.phases.length === 0) && (
                 <button
                  className="mt-1 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 rounded hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
                  disabled={generatingPhases === arc.id || readOnly}
@@ -756,7 +756,8 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                     characters,
                     style ?? undefined,
                    )
-                   updateArcById(arc.id, { phases })
+                   // 生成成功后，清除标记
+                   updateArcById(arc.id, { phases, _phasesCleared: false })
                   } catch (e) {
                    setError(e instanceof Error ? e.message : '生成阶段里程碑失败')
                   } finally {

@@ -71,6 +71,7 @@ export interface StoryArc {
   phases: ArcPhase[]
   emotional_arc: string
   is_last_arc?: boolean
+  _phasesCleared?: boolean
 }
 
 export interface ArcSummary {

@@ -511,7 +511,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
             {vol.summary}
            </ClickToEditArea>
           )}
-          {/* 卷内弧线 */}
+          {/* 卷内弧线（只读展示） */}
           {volArcs.length > 0 && (
            <div className="ml-3 mt-2 space-y-2 border-l-2 border-purple-200 dark:border-purple-500/30 pl-3">
             {volArcs.map((arc, ai) => {
@@ -520,14 +520,7 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
               <div key={arc.id || ai} className="space-y-1">
                <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-purple-700 dark:text-purple-300">
-                 {statusIcon} 弧{arc.order}：
-                 <ClickToEdit
-                  value={arc.title}
-                  onChange={(v) => updateArcById(arc.id, { title: v })}
-                  readOnly={readOnly}
-                 >
-                  {arc.title}
-                 </ClickToEdit>
+                 {statusIcon} 弧{arc.order}：{arc.title}
                 </span>
                 <span className="text-xs text-gray-400 dark:text-[#98989D]/70">
                  {arc.planned_chapters} 章
@@ -547,66 +540,14 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                 />
                </div>
                {arc.core_conflict && (
-                <ClickToEditArea
-                 value={arc.core_conflict}
-                 onChange={(v) => updateArcById(arc.id, { core_conflict: v })}
-                 readOnly={readOnly}
-                 className="text-xs text-gray-500 dark:text-white/50"
-                >
+                <p className="text-xs text-gray-500 dark:text-white/50">
                  冲突：{arc.core_conflict}
-                </ClickToEditArea>
+                </p>
                )}
                {arc.resolution && (
-                <ClickToEditArea
-                 value={arc.resolution}
-                 onChange={(v) => updateArcById(arc.id, { resolution: v })}
-                 readOnly={readOnly}
-                 className="text-xs text-gray-400 dark:text-[#98989D]/60"
-                >
+                <p className="text-xs text-gray-400 dark:text-[#98989D]/60">
                  收束：{arc.resolution}
-                </ClickToEditArea>
-               )}
-               {/* 阶段里程碑 */}
-               {arc.phases && arc.phases.length > 0 && (
-                <div className="ml-2 mt-1 space-y-0.5">
-                 {arc.phases.map((phase) => (
-                  <div key={phase.phase_order} className="flex items-start gap-1.5">
-                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5">
-                    ▸ {phase.title}
-                   </span>
-                   <span className="text-[10px] text-gray-400 dark:text-[#98989D]/60">
-                    第{arc.start_chapter + phase.start_offset}-{arc.start_chapter + phase.end_offset - 1}章
-                   </span>
-                  </div>
-                 ))}
-                </div>
-               )}
-               {/* 生成阶段里程碑按钮 */}
-               {(!arc.phases || arc.phases.length === 0) && (
-                <button
-                 className="mt-1 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 rounded hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
-                 disabled={generatingPhases === arc.id || readOnly}
-                 onClick={async () => {
-                  if (!world) return
-                  setGeneratingPhases(arc.id)
-                  setError('')
-                  try {
-                   const phases = await generatePhasesForArc(
-                    arc,
-                    world,
-                    characters,
-                    style ?? undefined,
-                   )
-                   updateArcById(arc.id, { phases })
-                  } catch (e) {
-                   setError(e instanceof Error ? e.message : '生成阶段里程碑失败')
-                  } finally {
-                   setGeneratingPhases(null)
-                  }
-                 }}
-                >
-                 {generatingPhases === arc.id ? '生成中...' : '🎯 生成阶段里程碑'}
-                </button>
+                </p>
                )}
               </div>
              )
@@ -738,21 +679,45 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
             <p className="text-xs text-gray-500 dark:text-white/50 mb-2">{vol.division_criteria}</p>
            )}
 
-           {/* 已生成的弧线 */}
+           {/* 已生成的弧线（可编辑） */}
            {hasArcs && (
             <div className="ml-2 mt-2 space-y-2 border-l-2 border-purple-200 dark:border-purple-500/30 pl-3">
              {volArcs.map((arc) => (
               <div key={arc.id} className="space-y-0.5">
                <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-purple-700 dark:text-purple-300">
-                 {arc.status === 'completed' ? '✅' : arc.status === 'active' ? '🔥' : '⏳'} 弧{arc.order}：{arc.title}
+                 {arc.status === 'completed' ? '✅' : arc.status === 'active' ? '🔥' : '⏳'} 弧{arc.order}：
+                 <ClickToEdit
+                  value={arc.title}
+                  onChange={(v) => updateArcById(arc.id, { title: v })}
+                  readOnly={readOnly}
+                 >
+                  {arc.title}
+                 </ClickToEdit>
                 </span>
                 <span className="text-xs text-gray-400 dark:text-[#98989D]/70">
                  {arc.planned_chapters} 章
                 </span>
                </div>
                {arc.core_conflict && (
-                <p className="text-xs text-gray-500 dark:text-white/50">冲突：{arc.core_conflict}</p>
+                <ClickToEditArea
+                 value={arc.core_conflict}
+                 onChange={(v) => updateArcById(arc.id, { core_conflict: v })}
+                 readOnly={readOnly}
+                 className="text-xs text-gray-500 dark:text-white/50"
+                >
+                 冲突：{arc.core_conflict}
+                </ClickToEditArea>
+               )}
+               {arc.resolution && (
+                <ClickToEditArea
+                 value={arc.resolution}
+                 onChange={(v) => updateArcById(arc.id, { resolution: v })}
+                 readOnly={readOnly}
+                 className="text-xs text-gray-400 dark:text-[#98989D]/60"
+                >
+                 收束：{arc.resolution}
+                </ClickToEditArea>
                )}
                {/* 阶段里程碑 */}
                {arc.phases && arc.phases.length > 0 && (
@@ -768,6 +733,33 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                   </div>
                  ))}
                 </div>
+               )}
+               {/* 生成阶段里程碑按钮 */}
+               {(!arc.phases || arc.phases.length === 0) && (
+                <button
+                 className="mt-1 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 rounded hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
+                 disabled={generatingPhases === arc.id || readOnly}
+                 onClick={async () => {
+                  if (!world) return
+                  setGeneratingPhases(arc.id)
+                  setError('')
+                  try {
+                   const phases = await generatePhasesForArc(
+                    arc,
+                    world,
+                    characters,
+                    style ?? undefined,
+                   )
+                   updateArcById(arc.id, { phases })
+                  } catch (e) {
+                   setError(e instanceof Error ? e.message : '生成阶段里程碑失败')
+                  } finally {
+                   setGeneratingPhases(null)
+                  }
+                 }}
+                >
+                 {generatingPhases === arc.id ? '生成中...' : '🎯 生成阶段里程碑'}
+                </button>
                )}
               </div>
              ))}

@@ -702,7 +702,10 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                {arc.core_conflict && (
                 <ClickToEditArea
                  value={arc.core_conflict}
-                 onChange={(v) => updateArcById(arc.id, { core_conflict: v })}
+                 onChange={(v) => {
+                  // 编辑核心冲突时，清空里程碑
+                  updateArcById(arc.id, { core_conflict: v, phases: [] })
+                 }}
                  readOnly={readOnly}
                  className="text-xs text-gray-500 dark:text-white/50"
                 >
@@ -712,7 +715,10 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                {arc.resolution && (
                 <ClickToEditArea
                  value={arc.resolution}
-                 onChange={(v) => updateArcById(arc.id, { resolution: v })}
+                 onChange={(v) => {
+                  // 编辑收束条件时，清空里程碑
+                  updateArcById(arc.id, { resolution: v, phases: [] })
+                 }}
                  readOnly={readOnly}
                  className="text-xs text-gray-400 dark:text-[#98989D]/60"
                 >

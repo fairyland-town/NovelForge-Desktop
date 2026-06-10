@@ -263,6 +263,31 @@ async def check_arc_resolution(req: ArcResolutionCheckRequest) -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class GeneratePhasesForArcRequest(BaseModel):
+    """为单个弧线生成阶段里程碑请求体。"""
+
+    arc: StoryArc = Field(..., description="故事弧线")
+    world_setting: WorldSetting = Field(..., description="前置世界观")
+    characters: list[Character] = Field(..., min_length=1, description="角色列表")
+    style_profile: StyleProfile | None = Field(default=None, description="爆款风格配置")
+
+
+@router.post("/phases_for_arc")
+async def generate_phases_for_arc(req: GeneratePhasesForArcRequest) -> list[dict]:
+    """为单个弧线生成阶段里程碑。"""
+    try:
+        phases = await _service.generate_phases_for_arc(
+            arc=req.arc,
+            world_setting=req.world_setting,
+            characters=req.characters,
+            style_profile=req.style_profile,
+        )
+        return phases
+    except GenerationServiceError as exc:
+        logger.exception("阶段里程碑生成失败")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 # ------------------------------------------------------------------
 # 章内细纲生成（路线 B 第一步）
 # ------------------------------------------------------------------

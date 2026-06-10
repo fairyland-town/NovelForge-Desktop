@@ -287,6 +287,10 @@ interface GenerationState {
   addArc: (arc: StoryArc) => void
   /** 更新指定索引的弧线 */
   updateArc: (index: number, arc: StoryArc) => void
+  /** 更新指定卷的字段 */
+  updateVolume: (volumeOrder: number, updates: Partial<Volume>) => void
+  /** 更新指定弧线的字段（按 id 查找） */
+  updateArcById: (arcId: string, updates: Partial<StoryArc>) => void
   /** 设置当前活跃弧线索引 */
   setCurrentArcIndex: (idx: number) => void
   /** 添加弧线级摘要 */
@@ -713,6 +717,25 @@ export const useGenerationStore = create<GenerationState>()(
             arcs[index] = arc
           }
           return { arcs }
+        }),
+      updateVolume: (volumeOrder, updates) =>
+        set((s) => {
+          if (!s.plot?.volumes) return s
+          const updatedVolumes = s.plot.volumes.map((v) =>
+            v.order === volumeOrder ? { ...v, ...updates } : v,
+          )
+          return { plot: { ...s.plot, volumes: updatedVolumes } }
+        }),
+      updateArcById: (arcId, updates) =>
+        set((s) => {
+          const updatedArcs = s.arcs.map((a) =>
+            a.id === arcId ? { ...a, ...updates } : a,
+          )
+          // 同步更新 plot.arcs
+          const updatedPlot = s.plot
+            ? { ...s.plot, arcs: updatedArcs }
+            : s.plot
+          return { arcs: updatedArcs, plot: updatedPlot }
         }),
       setCurrentArcIndex: (idx) => set({ currentArcIndex: idx }),
       addArcSummary: (summary) =>

@@ -2484,6 +2484,67 @@ class PromptManager:
         )
 
     # ------------------------------------------------------------------
+    # 为单个弧线生成阶段里程碑
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def build_phases_for_arc_system_prompt() -> str:
+        """为单个弧线生成阶段里程碑的 System Prompt。"""
+        return (
+            "你是一位资深长篇网文架构师。你的任务是为一个已有的故事弧线规划阶段里程碑（phases）。\n\n"
+            "【阶段里程碑设计要点】\n"
+            "1. 建议将弧线拆成 2~5 个阶段（phases），每个阶段有明确的叙事任务和情绪目标。\n"
+            "2. 阶段的作用是引导节奏——帮助写作时把握叙事方向，但不强制锁死。\n"
+            "3. forbidden_rush 为可选字段，如填写则应具体到人名、事件、境界。\n"
+            "   例如：「禁止苏慕瑶出场」「禁止突破凝算期」「禁止进入深渊」。\n"
+            "4. 所有阶段的 end_offset 之和必须等于该弧线的 planned_chapters。\n"
+            "5. 每个阶段的 end_offset 减 start_offset 就是该阶段的章数。\n"
+            "6. 阶段标题要简洁有力，能概括该阶段的核心任务。\n"
+        )
+
+    @staticmethod
+    def build_phases_for_arc_user_prompt(
+        arc_title: str,
+        arc_summary: str,
+        arc_core_conflict: str,
+        arc_resolution: str,
+        arc_planned_chapters: int,
+        arc_key_characters: list[str],
+        world_context: str,
+        characters_context: str,
+    ) -> str:
+        """为单个弧线生成阶段里程碑的 User Prompt。"""
+        chars_text = "、".join(arc_key_characters) if arc_key_characters else "无特定角色"
+        return (
+            f"【世界观设定】\n{world_context}\n\n"
+            f"【主要角色】\n{characters_context}\n\n"
+            f"【弧线信息】\n"
+            f"弧线标题：{arc_title}\n"
+            f"弧线概要：{arc_summary}\n"
+            f"核心冲突：{arc_core_conflict}\n"
+            f"收束条件：{arc_resolution}\n"
+            f"预计章数：{arc_planned_chapters} 章\n"
+            f"关键角色：{chars_text}\n\n"
+            f"【硬约束】\n"
+            f"- 必须输出合法 JSON，不要输出任何其他文字\n"
+            f"- 必须有 2~5 个阶段（phases）\n"
+            f"- 每个阶段必须有 phase_order、title、start_offset、end_offset、narrative_task、forbidden_rush 字段\n"
+            f"- 所有阶段的 end_offset 之和必须等于 {arc_planned_chapters}\n"
+            f"- start_offset 从 0 开始，最后一个阶段的 end_offset 必须等于 {arc_planned_chapters}\n\n"
+            f"【软提示】\n"
+            f"- 阶段标题要简洁有力，能概括该阶段的核心任务\n"
+            f"- narrative_task 要具体到人物和事件\n"
+            f"- forbidden_rush 要具体到人名、事件、境界（可选）\n\n"
+            f"JSON 格式：\n"
+            f'{{"phases":['
+            f'{{"phase_order":1,"title":"阶段标题","start_offset":0,"end_offset":{arc_planned_chapters // 3},'
+            f'"narrative_task":"本阶段该做什么（具体到人物和事件）","forbidden_rush":"节奏建议（可选）"}},'
+            f'{{"phase_order":2,"title":"阶段标题","start_offset":{arc_planned_chapters // 3},"end_offset":{arc_planned_chapters},'
+            f'"narrative_task":"本阶段该做什么","forbidden_rush":""}}'
+            f"]}}"
+        )
+
+    # ------------------------------------------------------------------
     # 弧线冲突解决检查
     # ------------------------------------------------------------------
 

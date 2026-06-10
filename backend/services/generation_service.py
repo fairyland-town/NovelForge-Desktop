@@ -808,6 +808,97 @@ class GenerationService:
         return arcs_out
 
     # ------------------------------------------------------------------
+    # 为单个弧线生成阶段里程碑
+    # ------------------------------------------------------------------
+
+    async def generate_phases_for_arc(
+        self,
+        arc: StoryArc,
+        world_setting: WorldSetting,
+        characters: list[Character],
+        style_profile: StyleProfile | None = None,
+    ) -> list[dict]:
+        """为单个弧线生成阶段里程碑。
+
+        Args:
+            arc: 故事弧线
+            world_setting: 世界观
+            characters: 角色列表
+            style_profile: 风格配置（可选）
+
+        Returns:
+            阶段里程碑字典列表
+        """
+        world_ctx = self.get_world_context(world_setting, max_len=800)
+        chars_ctx = self.get_characters_context(characters, max_len=1500, current_chapter=arc.start_chapter + arc.planned_chapters)
+
+        system_prompt = self._pm.build_phases_for_arc_system_prompt()
+        user_prompt = self._pm.build_phases_for_arc_user_prompt(
+            arc_title=arc.title,
+            arc_summary=arc.summary or "",
+            arc_core_conflict=arc.core_conflict or "",
+            arc_resolution=arc.resolution or "",
+            arc_planned_chapters=arc.planned_chapters,
+            arc_key_characters=arc.key_characters or [],
+            world_context=world_ctx,
+            characters_context=chars_ctx,
+        )
+
+        try:
+            raw, _usage = await self._llm.generate(prompt=user_prompt, system_prompt=system_prompt)
+        except LLMClientError as exc:
+            raise GenerationServiceError(f"阶段里程碑生成失败: {exc}") from exc
+
+        data = self._parse_json(raw, "phases_for_arc")
+        phases_raw = data.get("phases", [])
+
+        if not isinstance(phases_raw, list) or len(phases_raw) == 0:
+            # 降级：生成默认 3 阶段
+            third = max(1, arc.planned_chapters // 3)
+            return [
+                {
+                    "phase_order": 1,
+                    "title": "铺垫引入",
+                    "start_offset": 0,
+                    "end_offset": third,
+                    "narrative_task": "建立场景、引入矛盾萌芽、展开角色关系",
+                    "forbidden_rush": "禁止直接推进核心冲突",
+                },
+                {
+                    "phase_order": 2,
+                    "title": "发展深化",
+                    "start_offset": third,
+                    "end_offset": third * 2,
+                    "narrative_task": "深化冲突、推高紧张度、展开角色抉择",
+                    "forbidden_rush": "禁止提前解决核心冲突",
+                },
+                {
+                    "phase_order": 3,
+                    "title": "高潮收束",
+                    "start_offset": third * 2,
+                    "end_offset": arc.planned_chapters,
+                    "narrative_task": "推向冲突爆发点、收拢支线、完成弧线收束",
+                    "forbidden_rush": "",
+                },
+            ]
+
+        # 解析阶段里程碑
+        phases = []
+        for pi, p in enumerate(phases_raw):
+            phases.append(
+                {
+                    "phase_order": p.get("phase_order", pi + 1),
+                    "title": p.get("title", f"阶段{pi + 1}"),
+                    "start_offset": p.get("start_offset", 0),
+                    "end_offset": p.get("end_offset", arc.planned_chapters),
+                    "narrative_task": p.get("narrative_task", ""),
+                    "forbidden_rush": p.get("forbidden_rush", ""),
+                }
+            )
+
+        return phases
+
+    # ------------------------------------------------------------------
     # 时间线与记忆系统 — 记忆提取引擎
     # ------------------------------------------------------------------
 

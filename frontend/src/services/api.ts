@@ -3,12 +3,14 @@
    ────────────────────────────────────────────── */
 
 import type {
+  ArcPhase,
   ArcSummary,
   Chapter,
   ChapterOutline,
   Character,
   PlotOutline,
   ReviewResult,
+  StoryArc,
   StyleProfile,
   TimelineEntry,
   Volume,
@@ -271,6 +273,22 @@ export function generateArcsForVolume(
     estimated_chapters: estimatedChapters,
     start_chapter: startChapter,
     all_volumes: allVolumes,
+  })
+}
+
+/* ── 为单个弧线生成阶段里程碑 ─────────── */
+
+export function generatePhasesForArc(
+  arc: StoryArc,
+  worldSetting: WorldSetting,
+  characters: Character[],
+  styleProfile?: StyleProfile,
+) {
+  return post<ArcPhase[]>(`${BASE}/phases_for_arc`, {
+    arc,
+    world_setting: worldSetting,
+    characters,
+    style_profile: styleProfile ?? null,
   })
 }
 

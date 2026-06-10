@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { generatePlot, generateBookDescription, generateArcsForVolume, splitVolume, preseedRegistries } from '../../services/api'
+import { generatePlot, generateBookDescription, generateArcsForVolume, splitVolume, preseedRegistries, generatePhasesForArc } from '../../services/api'
 import { useGenerationStore } from '../../stores/generationStore'
 import { useReadOnlyToast } from '../useReadOnlyToast'
 import ReadOnlyBanner from '../ReadOnlyBanner'
@@ -36,6 +36,8 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
   arcs, addArc, setCurrentArcIndex,
   generationConfig,
   setVolumes,
+  updateVolume,
+  updateArcById,
  } = useGenerationStore()
 
  /* ── 只读模式：顶栏穿梭回看 ──────────── */
@@ -73,6 +75,9 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
 
  /* ── 卷拆分状态 ── */
  const [splittingVolume, setSplittingVolume] = useState<number | null>(null)
+
+ /* ── 阶段里程碑生成状态 ── */
+ const [generatingPhases, setGeneratingPhases] = useState<string | null>(null)
 
  /** 拆分大卷为子卷 */
  const handleSplitVolume = async (vol: Volume) => {
@@ -473,19 +478,38 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
          >
           <div className="flex items-center justify-between">
            <span className="text-sm font-medium text-indigo-700 dark:text-[#64D2FF]">
-            📖 第{vol.order}卷：{vol.title}
+            📖 第{vol.order}卷：
+            <ClickToEdit
+             value={vol.title}
+             onChange={(v) => updateVolume(vol.order, { title: v })}
+             readOnly={readOnly}
+            >
+             {vol.title}
+            </ClickToEdit>
            </span>
            <span className="text-xs text-gray-400 dark:text-[#98989D]/70">
             约 {totalChapters} 章
            </span>
           </div>
           {vol.division_criteria && (
-           <p className="text-xs text-indigo-600/70 dark:text-[#64D2FF]/60">
+           <ClickToEditArea
+            value={vol.division_criteria}
+            onChange={(v) => updateVolume(vol.order, { division_criteria: v })}
+            readOnly={readOnly}
+            className="text-xs text-indigo-600/70 dark:text-[#64D2FF]/60"
+           >
             分卷理由：{vol.division_criteria}
-           </p>
+           </ClickToEditArea>
           )}
           {vol.summary && (
-           <p className="text-xs text-gray-600 dark:text-white/60">{vol.summary}</p>
+           <ClickToEditArea
+            value={vol.summary}
+            onChange={(v) => updateVolume(vol.order, { summary: v })}
+            readOnly={readOnly}
+            className="text-xs text-gray-600 dark:text-white/60"
+           >
+            {vol.summary}
+           </ClickToEditArea>
           )}
           {/* 卷内弧线 */}
           {volArcs.length > 0 && (
@@ -496,7 +520,14 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
               <div key={arc.id || ai} className="space-y-1">
                <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-purple-700 dark:text-purple-300">
-                 {statusIcon} 弧{arc.order}：{arc.title}
+                 {statusIcon} 弧{arc.order}：
+                 <ClickToEdit
+                  value={arc.title}
+                  onChange={(v) => updateArcById(arc.id, { title: v })}
+                  readOnly={readOnly}
+                 >
+                  {arc.title}
+                 </ClickToEdit>
                 </span>
                 <span className="text-xs text-gray-400 dark:text-[#98989D]/70">
                  {arc.planned_chapters} 章
@@ -516,14 +547,66 @@ export default function PlotStep({ onConfirm, onBack }: Props) {
                 />
                </div>
                {arc.core_conflict && (
-                <p className="text-xs text-gray-500 dark:text-white/50">
+                <ClickToEditArea
+                 value={arc.core_conflict}
+                 onChange={(v) => updateArcById(arc.id, { core_conflict: v })}
+                 readOnly={readOnly}
+                 className="text-xs text-gray-500 dark:text-white/50"
+                >
                  冲突：{arc.core_conflict}
-                </p>
+                </ClickToEditArea>
                )}
                {arc.resolution && (
-                <p className="text-xs text-gray-400 dark:text-[#98989D]/60">
+                <ClickToEditArea
+                 value={arc.resolution}
+                 onChange={(v) => updateArcById(arc.id, { resolution: v })}
+                 readOnly={readOnly}
+                 className="text-xs text-gray-400 dark:text-[#98989D]/60"
+                >
                  收束：{arc.resolution}
-                </p>
+                </ClickToEditArea>
+               )}
+               {/* 阶段里程碑 */}
+               {arc.phases && arc.phases.length > 0 && (
+                <div className="ml-2 mt-1 space-y-0.5">
+                 {arc.phases.map((phase) => (
+                  <div key={phase.phase_order} className="flex items-start gap-1.5">
+                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5">
+                    ▸ {phase.title}
+                   </span>
+                   <span className="text-[10px] text-gray-400 dark:text-[#98989D]/60">
+                    第{arc.start_chapter + phase.start_offset}-{arc.start_chapter + phase.end_offset - 1}章
+                   </span>
+                  </div>
+                 ))}
+                </div>
+               )}
+               {/* 生成阶段里程碑按钮 */}
+               {(!arc.phases || arc.phases.length === 0) && (
+                <button
+                 className="mt-1 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 rounded hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
+                 disabled={generatingPhases === arc.id || readOnly}
+                 onClick={async () => {
+                  if (!world) return
+                  setGeneratingPhases(arc.id)
+                  setError('')
+                  try {
+                   const phases = await generatePhasesForArc(
+                    arc,
+                    world,
+                    characters,
+                    style ?? undefined,
+                   )
+                   updateArcById(arc.id, { phases })
+                  } catch (e) {
+                   setError(e instanceof Error ? e.message : '生成阶段里程碑失败')
+                  } finally {
+                   setGeneratingPhases(null)
+                  }
+                 }}
+                >
+                 {generatingPhases === arc.id ? '生成中...' : '🎯 生成阶段里程碑'}
+                </button>
                )}
               </div>
              )
@@ -863,5 +946,137 @@ function EditableArea({
     readOnly={readOnly}
    />
   </div>
+ )
+}
+
+/* ── 点击编辑组件 ──────────────────── */
+
+function ClickToEdit({
+ value,
+ onChange,
+ readOnly,
+ className = '',
+ children,
+}: {
+ value: string
+ onChange: (v: string) => void
+ readOnly?: boolean
+ className?: string
+ children: React.ReactNode
+}) {
+ const [isEditing, setIsEditing] = useState(false)
+ const [tempValue, setTempValue] = useState(value)
+
+ const handleClick = () => {
+  if (readOnly) return
+  setTempValue(value)
+  setIsEditing(true)
+ }
+
+ const handleConfirm = () => {
+  onChange(tempValue)
+  setIsEditing(false)
+ }
+
+ const handleCancel = () => {
+  setTempValue(value)
+  setIsEditing(false)
+ }
+
+ const handleKeyDown = (e: React.KeyboardEvent) => {
+  if (e.key === 'Enter') {
+   handleConfirm()
+  } else if (e.key === 'Escape') {
+   handleCancel()
+  }
+ }
+
+ if (isEditing) {
+  return (
+   <Input
+    inputSize="sm"
+    value={tempValue}
+    onChange={(e) => setTempValue(e.target.value)}
+    onBlur={handleConfirm}
+    onKeyDown={handleKeyDown}
+    autoFocus
+    className={className}
+   />
+  )
+ }
+
+ return (
+  <span
+   className={`${className} ${readOnly ? '' : 'cursor-pointer hover:bg-indigo-50 dark:hover:bg-[#0A84FF]/[0.08] rounded px-1 -mx-1 transition-colors'}`}
+   onClick={handleClick}
+   title={readOnly ? '' : '点击编辑'}
+  >
+   {children}
+  </span>
+ )
+}
+
+function ClickToEditArea({
+ value,
+ onChange,
+ readOnly,
+ className = '',
+ children,
+ rows = 2,
+}: {
+ value: string
+ onChange: (v: string) => void
+ readOnly?: boolean
+ className?: string
+ children: React.ReactNode
+ rows?: number
+}) {
+ const [isEditing, setIsEditing] = useState(false)
+ const [tempValue, setTempValue] = useState(value)
+
+ const handleClick = () => {
+  if (readOnly) return
+  setTempValue(value)
+  setIsEditing(true)
+ }
+
+ const handleConfirm = () => {
+  onChange(tempValue)
+  setIsEditing(false)
+ }
+
+ const handleCancel = () => {
+  setTempValue(value)
+  setIsEditing(false)
+ }
+
+ const handleKeyDown = (e: React.KeyboardEvent) => {
+  if (e.key === 'Escape') {
+   handleCancel()
+  }
+ }
+
+ if (isEditing) {
+  return (
+   <Textarea
+    rows={rows}
+    value={tempValue}
+    onChange={(e) => setTempValue(e.target.value)}
+    onBlur={handleConfirm}
+    onKeyDown={handleKeyDown}
+    autoFocus
+    className={className}
+   />
+  )
+ }
+
+ return (
+  <p
+   className={`${className} ${readOnly ? '' : 'cursor-pointer hover:bg-indigo-50 dark:hover:bg-[#0A84FF]/[0.08] rounded px-1 -mx-1 transition-colors'}`}
+   onClick={handleClick}
+   title={readOnly ? '' : '点击编辑'}
+  >
+   {children}
+  </p>
  )
 }
